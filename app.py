@@ -212,7 +212,6 @@ def load_google_sheet_from_url(sheet_url):
     except urllib.error.HTTPError as e:
         raise PermissionError(f"구글 시트 접근 실패 (HTTP {e.code}). 시트가 비공개 상태라면 파일을 다운로드해 업로드해 주세요.")
         
-    # 비공개 시트인 경우 구글 로그인 HTML 페이지가 반환되는지 체크
     head_preview = raw_bytes[:300].decode("utf-8", errors="ignore").lower()
     if "<html" in head_preview or "<!doctype html" in head_preview:
         raise PermissionError(
@@ -263,8 +262,8 @@ def export_result_excel(df):
 
 def generate_draft(client, main_cat, sub_type, max_bytes, target_chars,
                    template_guide, common_context, career, teacher_notes,
-                   reports_text="", survey_text=""):
-    """선택된 템플릿, 공통 배경, 보고서, 구글 설문 응답을 종합해 초안을 생성합니다."""
+                   reports_text="", survey_text="", model_name="gemini-3.5-flash-lite"):
+    """선택된 모델·템플릿·공통 배경·보고서·구글 설문 응답을 종합해 초안을 생성합니다."""
     system_instruction = f"""
 당신은 대한민국 고등학교의 베테랑 교사이자 학교생활기록부(나이스) 기재 전문가입니다.
 제공된 학생의 보고서, 구글 설문지 기초자료(자기평가), 교사 관찰 메모, 공통 활동 배경을 종합하여 '{main_cat} ({sub_type})' 특기사항 초안을 작성하세요.
@@ -305,7 +304,7 @@ def generate_draft(client, main_cat, sub_type, max_bytes, target_chars,
     for attempt in range(2):
         try:
             response = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model=model_name,
                 contents=user_prompt,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
@@ -330,10 +329,47 @@ st.caption("학생 보고서, 교사 관찰 메모, 구글 설문지 응답을 �
 
 # 사이드바 설정
 with st.sidebar:
-    st.header("⚙️ 기본 및 템플릿 설정")
+    st.header("⚙️ API 및 AI 모델 설정")
     api_key = st.text_input("Gemini API Key 입력", type="password", help="Google AI Studio에서 발급받은 API 키")
     
+    # 사용 가능한 모델 목록 초기화
+    if "available_models" not in st.session_state:
+        st.session_state.available_models = [
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-2.5-pro"
+        ]
+
+    if st.button("🔍 내 API 키 사용 가능 모델 조회", use_container_width=True):
+        if not api_key:
+            st.error("API 키를 먼저 입력해 주세요.")
+        else:
+            try:
+                temp_client = genai.Client(api_key=api_key)
+                fetched = []
+                for m in temp_client.models.list():
+                    name = m.name.replace("models/", "")
+                    if "gemini" in name.lower() and "embedding" not in name.lower():
+                        fetched.append(name)
+                if fetched:
+                    # 권장 모델이 목록에 있으면 맨 앞으로 정렬
+                    if "gemini-3.5-flash-lite" in fetched:
+                        fetched.remove("gemini-3.5-flash-lite")
+                        fetched.insert(0, "gemini-3.5-flash-lite")
+                    st.session_state.available_models = fetched
+                    st.success(f"사용 가능한 모델 {len(fetched)}개를 불러왔습니다.")
+                else:
+                    st.warning("조회된 Gemini 모델이 없습니다.")
+            except Exception as e:
+                st.error(f"모델 조회 실패: {e}")
+
+    selected_model = st.selectbox("사용할 AI 모델 선택", st.session_state.available_models)
+    custom_model = st.text_input("또는 모델명 직접 입력 (선택)", placeholder="예: gemini-3.5-flash-lite")
+    model_name = custom_model.strip() if custom_model.strip() else selected_model
+    st.caption(f"현재 적용 모델: `{model_name}`")
+
     st.divider()
+    st.header("🧩 템플릿 및 분량 설정")
     main_category = st.selectbox("1. 대분류 영역 선택", list(PROMPT_TEMPLATES.keys()))
     
     cat_info = PROMPT_TEMPLATES[main_category]
@@ -436,13 +472,15 @@ with tab_single:
         elif not single_extracted_text and not single_notes:
             st.warning("보고서 파일을 업로드하거나 관찰 내용을 입력해 주세요.")
         else:
-            with st.spinner(f"'{sub_type}' 템플릿으로 초안을 작성 중입니다..."):
+            with st.spinner(f"[{model_name}] '{sub_type}' 템플릿으로 초안을 작성 중입니다..."):
                 try:
                     client = genai.Client(api_key=api_key)
                     st.session_state.single_draft = generate_draft(
                         client, main_category, sub_type, max_bytes, target_chars,
                         st.session_state.editable_guide, common_context,
-                        single_career, single_notes, reports_text=single_extracted_text
+                        single_career, single_notes,
+                        reports_text=single_extracted_text,
+                        model_name=model_name
                     )
                 except Exception as e:
                     st.error(f"생성 중 오류: {str(e)}")
@@ -563,7 +601,9 @@ with tab_batch:
                                     draft_text = generate_draft(
                                         client, main_category, sub_type, max_bytes, target_chars,
                                         st.session_state.editable_guide, common_context,
-                                        career, masked_notes, reports_text=combined_reports
+                                        career, masked_notes,
+                                        reports_text=combined_reports,
+                                        model_name=model_name
                                     )
                                     b_len = calculate_neis_bytes(draft_text)
                                     note_status = "적합" if b_len <= max_bytes else f"바이트 초과(+{b_len - max_bytes}B)"
@@ -658,7 +698,6 @@ with tab_survey:
         st.divider()
         st.subheader("2단계: 설문 문항(열) 매핑 및 추가 보고서 업로드")
         
-        # 열 자동 추천 함수
         def find_default_col(keywords, include_none=False):
             options = (["(선택 안 함)"] + cols) if include_none else cols
             for i, c in enumerate(options):
@@ -676,7 +715,6 @@ with tab_survey:
             career_opts = ["(선택 안 함)"] + cols
             career_col_sel = st.selectbox("희망 진로 열 (선택)", career_opts, index=find_default_col(["진로", "관심"], include_none=True))
             
-        # 초안 참조용 설문 문항 자동 추천 (타임스탬프, 이메일, 학번, 이름, 진로 열 제외)
         exclude_set = {id_col, name_col_sel, career_col_sel}
         default_qa_cols = [
             c for c in cols
@@ -690,7 +728,6 @@ with tab_survey:
             help="선택한 설문 문항의 질문과 학생 답변이 AI에게 구조화되어 전달됩니다."
         )
         
-        # 선택적 보고서 파일 추가 업로드 (설문 + 보고서 결합 참조)
         survey_reports = st.file_uploader(
             "➕ (선택) 학생 보고서 파일 함께 참조하기 (학번으로 시작하는 파일 자동 매칭)",
             type=["pdf", "docx", "hwpx", "txt"],
@@ -698,7 +735,6 @@ with tab_survey:
             key="survey_reports_uploader"
         )
         
-        # 응답 매칭 미리보기
         survey_preview = []
         survey_matched_map = {}
         for idx, row in survey_df.iterrows():
@@ -745,7 +781,6 @@ with tab_survey:
                     
                     status_text.info(f"⏳ ({idx + 1}/{total}) {sid}번 학생 설문 기반 초안 생성 중...")
                     
-                    # 설문 문항-응답 쌍 텍스트 구성 및 실명 마스킹
                     qa_blocks = []
                     for q_col in selected_qa_cols:
                         ans = row[q_col]
@@ -754,7 +789,6 @@ with tab_survey:
                             qa_blocks.append(f"[질문] {q_col}\n[학생 답변] {masked_ans}")
                     combined_survey_text = "\n\n".join(qa_blocks)
                     
-                    # 추가 보고서 텍스트 추출 및 실명 마스킹
                     combined_reports = ""
                     for mf in m_files:
                         masked_rep = mask_student_name(extract_text_from_file(mf), sname)
@@ -769,7 +803,8 @@ with tab_survey:
                                 st.session_state.editable_guide, common_context,
                                 career, teacher_notes="",
                                 reports_text=combined_reports,
-                                survey_text=combined_survey_text
+                                survey_text=combined_survey_text,
+                                model_name=model_name
                             )
                             b_len = calculate_neis_bytes(draft_text)
                             note_status = "적합" if b_len <= max_bytes else f"바이트 초과(+{b_len - max_bytes}B)"
