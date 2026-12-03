@@ -5,34 +5,141 @@ import pypdf
 import docx
 import zipfile
 import xml.etree.ElementTree as ET
+import pandas as pd
+import io
+import re
+import time
+import urllib.request
+import urllib.error
+from openpyxl.styles import Alignment
 
 # ---------------------------------------------------------
-# 1. 유틸리티 함수 (파일 텍스트 추출 & 나이스 바이트 계산)
+# 1. 활동별 / 교과별 프롬프트 템플릿 정의
+# ---------------------------------------------------------
+
+PROMPT_TEMPLATES = {
+    "창체 - 자율활동": {
+        "max_bytes": 1500,
+        "default_chars": 450,
+        "subtypes": {
+            "학급 자치 / 리더십 중심": {
+                "desc": "임원 활동, 학급 회의, 공동체 문제 해결 및 소통·배려 역량 강조",
+                "guide": """- 학급 내 맡은 역할(또는 자발적 참여)과 책임감 있는 수행 태도를 구체적 사례와 함께 서술할 것.
+- 구성원 간의 의견 충돌이나 공동체 문제를 파악하고, 경청·조율·설득을 통해 해결한 과정을 부각할 것.
+- 추상적인 '리더십이 뛰어남' 대신 구체적인 행동과 그로 인해 학급 공동체에 미친 긍정적 변화를 제시할 것."""
+            },
+            "학교 행사 / 주제 탐구 중심": {
+                "desc": "학교 특색 프로그램, 강연, 계기교육 후 심화 탐구 및 성장 강조",
+                "guide": """- 학교 행사, 특강, 계기교육 등에서 단순 참여에 그치지 않고 스스로 품은 호기심과 문제의식을 부각할 것.
+- 행사 이후 보고서 작성, 추가 자료 조사 등 자기주도적 후속 탐구로 확장한 과정을 논리적으로 연결할 것.
+- 활동을 통해 인식의 지평이 넓어지거나 가치관·태도가 성장한 지점을 명확히 드러낼 것."""
+            }
+        }
+    },
+    "창체 - 동아리활동": {
+        "max_bytes": 1500,
+        "default_chars": 450,
+        "subtypes": {
+            "학술 / 탐구·토론형": {
+                "desc": "문헌 조사, 논거 구성, 비판적 사고 및 보고서 심화 탐구 강조",
+                "guide": """- 동아리 주제와 관련된 탐구 질문을 스스로 설정하고, 신뢰성 있는 자료를 분석·종합한 과정을 구체적으로 서술할 것.
+- 토론 및 발표 과정에서 논리적인 근거를 제시하거나, 타인의 의견을 경청하고 건설적인 질문을 던진 태도를 강조할 것.
+- 동아리원과의 피드백을 통해 탐구 내용의 완성도를 높인 협력적 학술 역량을 드러낼 것."""
+            },
+            "과학 실험 / 공학·코딩 실습형": {
+                "desc": "가설 설정, 변인 통제, 실험/알고리즘 설계 및 오류 수정(디버깅) 강조",
+                "guide": """- 실험 설계(가설 설정, 변인 통제) 또는 프로젝트 개발(설계, 코딩, 프로토타입 제작)에서의 구체적인 탐구 절차를 드러낼 것.
+- 예상과 다른 실험 결과나 실행 오류(버그)가 발생했을 때 원인을 분석하고 대안을 적용해 개선한 문제 해결 과정을 핵심으로 서술할 것.
+- 실험 안전 수칙 준수, 데이터 기반의 객관적 해석, 팀 내 기술적 기여도를 균형 있게 반영할 것."""
+            },
+            "예체능 / 창작·미디어 제작형": {
+                "desc": "기획 의도, 표현 기법 적용, 피드백 반영 및 작품 완성도 향상 강조",
+                "guide": """- 작품·공연·콘텐츠의 기획 의도와 이를 효과적으로 전달하기 위해 선택한 표현 기법·매체 활용 능력을 구체적으로 서술할 것.
+- 제작/연습 과정에서 겪은 기술적·표현적 한계를 극복하기 위해 기울인 노력과 동료 피드백 수용 과정을 부각할 것.
+- 창의적 발상과 심미적 감수성, 팀 작업에서의 조율 및 협업 능력을 자연스럽게 녹여낼 것."""
+            },
+            "시사 / 봉사·캠페인형": {
+                "desc": "사회적 문제의식, 캠페인 기획·실행력, 공동체 의식 및 실천 태도 강조",
+                "guide": """- 사회·환경·교내 현안에 대한 깊이 있는 문제의식과 공감 능력을 바탕으로 활동을 기획한 계기를 제시할 것.
+- 캠페인, 홍보물 제작, 나눔 활동 등을 주도적으로 준비하고 대상자의 눈높이에 맞춰 실행한 구체적 과정을 서술할 것.
+- 일회성 참여가 아닌 지속적인 관심과 실천 의지, 공동체 기여를 통한 내면적 성장을 강조할 것."""
+            }
+        }
+    },
+    "창체 - 진로활동": {
+        "max_bytes": 2100,
+        "default_chars": 600,
+        "subtypes": {
+            "전공 연계 심화 탐구형": {
+                "desc": "희망 전공 분야의 핵심 이슈 탐구, 해결 방안 모색 및 진로 역량 심화 강조",
+                "guide": """- 희망 진로/전공 분야에 대한 구체적인 관심사에서 출발하여, 관련 사회·학문적 이슈를 심층 탐구한 과정을 상세히 서술할 것.
+- 보고서 및 설문에 나타난 전문 개념의 이해도, 탐구 방법의 타당성, 자신만의 대안이나 통찰을 도출한 사고의 깊이를 드러낼 것.
+- 탐구 결과를 통해 희망 진로에 필요한 핵심 역량을 인식하고 향후 학업 계획을 구체화한 모습을 강조할 것."""
+            },
+            "진로 탐색 / 체험 설계형": {
+                "desc": "적성·흥미 이해, 직업 세계 탐색, 특강/체험을 통한 자기주도 진로 설계 강조",
+                "guide": """- 진로 검사, 직업체험, 전문가 특강 등을 통해 자신의 흥미·적성·가치관을 객관적으로 성찰한 과정을 서술할 것.
+- 다양한 직업 세계와 학문 분야를 폭넓게 탐색하며 막연했던 진로 목표를 구체화해 나가는 변화 과정을 드러낼 것.
+- 탐색에서 얻은 통찰을 바탕으로 스스로 학습 목표나 진로 로드맵을 수립하는 자기주도성을 강조할 것."""
+            }
+        }
+    },
+    "교과 세특": {
+        "max_bytes": 1500,
+        "default_chars": 450,
+        "subtypes": {
+            "국어 / 영어 / 인문 교과형": {
+                "desc": "텍스트 심층 독해, 비평적 사고, 논리적 의사소통 및 표현력 강조",
+                "guide": """- 교과 성취기준과 연계하여 작품·지문·텍스트의 핵심 구조와 맥락을 정확히 파악하고 비판적으로 해석하는 능력을 강조할 것.
+- 자신의 견해를 타당한 근거와 적절한 어휘·표현으로 조리 있게 발표하거나 글로 구조화한 수행 과정을 구체적으로 서술할 것.
+- 교과 내 개념 이해를 바탕으로 확장 탐구로 나아간 학업 역량을 드러낼 것(교과 본질에서 벗어나 억지로 진로를 연결하지 말 것)."""
+            },
+            "수학 / 과학 / 정보 교과형": {
+                "desc": "핵심 원리 이해, 수리·과학적 모델링, 논리적 문제 해결 및 탐구 검증 강조",
+                "guide": """- 교과의 핵심 개념·공식·원리를 단순 암기하는 수준을 넘어, 원리를 이해하고 새로운 문제 상황이나 실생활 현상에 적용한 과정을 구체적으로 서술할 것.
+- 풀이 과정의 논리적 엄밀성, 실험·데이터·알고리즘을 활용한 검증 과정, 오류를 스스로 발견하고 수정한 탐구 태도를 부각할 것.
+- 자료에 포함된 수학적·과학적·정보학적 용어와 탐구 논리를 정확하게 반영하여 학업 우수성과 지적 호기심을 드러낼 것."""
+            },
+            "사회 / 역사 / 윤리 교과형": {
+                "desc": "사료·통계 자료 해석, 다각적 관점 분석, 인과관계 파악 및 대안 제시 강조",
+                "guide": """- 교과 개념을 바탕으로 통계, 사료, 지도, 시사 자료 등을 객관적으로 해석하고 사회·역사적 현상의 원인과 구조를 분석한 능력을 서술할 것.
+- 단일한 시각에 치우치지 않고 다양한 이해관계나 윤리적 쟁점을 다각도로 검토하여 합리적인 판단과 대안을 도출한 과정을 강조할 것.
+- 토론이나 탐구 보고서 작성 과정에서 보여준 비판적 사고력과 민주시민으로서의 성찰 태도를 드러낼 것."""
+            },
+            "예체능 / 실기 중심 교과형": {
+                "desc": "이론·실기의 통합 이해, 자기주도 연습, 창의적 표현 및 협력적 태도 강조",
+                "guide": """- 교과의 기본 원리·규칙·이론에 대한 이해를 바탕으로 실기 기능이나 표현 기법을 성실히 익히고 적용한 과정을 서술할 것.
+- 자신의 수행 결과를 스스로 점검하거나 교사·동료의 피드백을 수용하여 기량과 완성도를 향상시킨 성장 과정을 구체적으로 제시할 것.
+- 창의적 표현력, 감상 및 비평 태도, 모둠 활동·경기에서의 배려와 협업 정신을 균형 있게 드러낼 것."""
+            }
+        }
+    }
+}
+
+# ---------------------------------------------------------
+# 2. 유틸리티 함수
 # ---------------------------------------------------------
 
 def extract_text_from_file(uploaded_file):
     """업로드된 파일(PDF, DOCX, HWPX, TXT)에서 텍스트를 추출합니다."""
+    uploaded_file.seek(0)
     file_ext = uploaded_file.name.split('.')[-1].lower()
     text = ""
     
     try:
         if file_ext == "txt":
-            text = uploaded_file.read().decode("utf-8")
-            
+            text = uploaded_file.read().decode("utf-8", errors="ignore")
         elif file_ext == "pdf":
             reader = pypdf.PdfReader(uploaded_file)
             for page in reader.pages:
                 extracted = page.extract_text()
                 if extracted:
                     text += extracted + "\n"
-                    
         elif file_ext == "docx":
             doc = docx.Document(uploaded_file)
             for para in doc.paragraphs:
                 text += para.text + "\n"
-                
         elif file_ext == "hwpx":
-            # HWPX는 ZIP 압축된 XML 구조이므로 내장 라이브러리로 추출 가능
             with zipfile.ZipFile(uploaded_file, 'r') as z:
                 for filename in sorted(z.namelist()):
                     if filename.startswith('Contents/section') and filename.endswith('.xml'):
@@ -44,7 +151,6 @@ def extract_text_from_file(uploaded_file):
                         text += "\n"
         else:
             return f"[지원하지 않는 파일 형식: {uploaded_file.name}]"
-            
     except Exception as e:
         return f"[파일 읽기 오류 ({uploaded_file.name}): {str(e)}]"
         
@@ -52,6 +158,8 @@ def extract_text_from_file(uploaded_file):
 
 def calculate_neis_bytes(text):
     """나이스(NEIS) 기준 바이트 계산 (한글 3B, 영문/숫자/기호/공백 1B, 줄바꿈 2B)"""
+    if not isinstance(text, str):
+        return 0
     byte_count = 0
     for char in text:
         if char == '\n':
@@ -62,165 +170,650 @@ def calculate_neis_bytes(text):
             byte_count += 1
     return byte_count
 
+def mask_student_name(text, student_name):
+    """텍스트에 포함된 학생 실명을 '학생'으로 비식별화합니다."""
+    if not text or not student_name or pd.isna(student_name):
+        return text
+    name_str = str(student_name).strip()
+    if len(name_str) >= 2:
+        return text.replace(name_str, "학생")
+    return text
+
+def match_files_for_student(student_id, uploaded_files):
+    """파일명이 학생 번호(또는 학번)로 시작하는 파일들을 매칭합니다."""
+    if pd.isna(student_id) or not uploaded_files:
+        return []
+    
+    sid = str(student_id).strip()
+    if sid.endswith(".0"):
+        sid = sid[:-2]
+        
+    sid_no_zero = sid.lstrip('0') or '0'
+    pattern = re.compile(rf"^0*{re.escape(sid_no_zero)}(?=\D|$)")
+    
+    return [f for f in uploaded_files if pattern.match(f.name.strip())]
+
+def load_google_sheet_from_url(sheet_url):
+    """구글 스프레드시트 공유 링크에서 데이터를 DataFrame으로 불러옵니다."""
+    match_id = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", sheet_url)
+    if not match_id:
+        raise ValueError("올바른 구글 스프레드시트 URL이 아닙니다. ('/spreadsheets/d/...' 형태여야 합니다.)")
+    
+    sheet_id = match_id.group(1)
+    match_gid = re.search(r"gid=(\d+)", sheet_url)
+    gid_param = f"&gid={match_gid.group(1)}" if match_gid else ""
+    
+    export_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv{gid_param}"
+    
+    req = urllib.request.Request(export_url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as response:
+            raw_bytes = response.read()
+    except urllib.error.HTTPError as e:
+        raise PermissionError(f"구글 시트 접근 실패 (HTTP {e.code}). 시트가 비공개 상태라면 파일을 다운로드해 업로드해 주세요.")
+        
+    # 비공개 시트인 경우 구글 로그인 HTML 페이지가 반환되는지 체크
+    head_preview = raw_bytes[:300].decode("utf-8", errors="ignore").lower()
+    if "<html" in head_preview or "<!doctype html" in head_preview:
+        raise PermissionError(
+            "비공개 구글 시트입니다. 보안을 위해 구글 시트에서 [파일 > 다운로드 > .xlsx 또는 .csv]로 내려받아 "
+            "'파일 업로드' 방식을 사용해 주세요. (또는 시트 공유 설정을 '링크가 있는 모든 사용자 뷰어'로 변경)"
+        )
+        
+    return pd.read_csv(io.BytesIO(raw_bytes), dtype=str)
+
+def create_sample_excel():
+    """일괄 작성용 샘플 엑셀 파일 생성"""
+    sample_df = pd.DataFrame({
+        "번호": ["10101", "10102", "10103"],
+        "이름(AI미전송)": ["김OO", "이OO", "박OO"],
+        "희망진로": ["컴퓨터공학", "생명과학", "경영학"],
+        "교사관찰내용": [
+            "수업/활동 중 핵심 개념을 빠르게 파악하고 모둠원의 질문을 친절히 설명함. 발표 시 논리적으로 응답함.",
+            "실험 및 탐구 과정에서 오차의 원인을 스스로 분석하며 끝까지 해결하려는 끈기를 보임.",
+            "자료 조사와 핵심 요약 능력이 뛰어나며, 토론 시 다양한 관점을 제시해 논의를 풍부하게 만듦."
+        ]
+    })
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        sample_df.to_excel(writer, index=False, sheet_name="명단입력")
+        ws = writer.sheets["명단입력"]
+        ws.column_dimensions['A'].width = 12
+        ws.column_dimensions['B'].width = 16
+        ws.column_dimensions['C'].width = 18
+        ws.column_dimensions['D'].width = 65
+    return output.getvalue()
+
+def export_result_excel(df):
+    """결과 DataFrame을 서식이 적용된 엑셀 파일로 변환"""
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="초안결과")
+        ws = writer.sheets["초안결과"]
+        
+        col_widths = {'A': 12, 'B': 14, 'C': 16, 'D': 25, 'E': 75, 'F': 10, 'G': 14, 'H': 14}
+        for col, width in col_widths.items():
+            if col in ws.column_dimensions:
+                ws.column_dimensions[col].width = width
+                
+        for row in ws.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+    return output.getvalue()
+
+def generate_draft(client, main_cat, sub_type, max_bytes, target_chars,
+                   template_guide, common_context, career, teacher_notes,
+                   reports_text="", survey_text=""):
+    """선택된 템플릿, 공통 배경, 보고서, 구글 설문 응답을 종합해 초안을 생성합니다."""
+    system_instruction = f"""
+당신은 대한민국 고등학교의 베테랑 교사이자 학교생활기록부(나이스) 기재 전문가입니다.
+제공된 학생의 보고서, 구글 설문지 기초자료(자기평가), 교사 관찰 메모, 공통 활동 배경을 종합하여 '{main_cat} ({sub_type})' 특기사항 초안을 작성하세요.
+
+[영역 및 활동 유형별 특화 작성 지침]
+{template_guide}
+
+[나이스(NEIS) 공통 필수 규칙]
+1. 문체: 모든 문장은 반드시 명사형 종결 어미('~함.', '~임.', '~보임.', '~드러냄.', '~기여함.' 등)로 끝맺으세요.
+2. 분량: 공백 포함 약 {target_chars}자 내외로 작성하며, 절대 {max_bytes}바이트를 초과하지 않도록 조절하세요.
+3. 서술 관점 및 설문 응답 처리:
+   - 학생의 보고서나 구글 설문지 응답(자기평가)은 참고용 기초 자료입니다.
+   - 학생이 설문에 적은 주관적·과장된 표현('정말 열심히 함', '최고의 성과를 냄' 등)이나 구어체는 그대로 옮기지 말고, 구체적인 활동 사실과 탐구 과정에 기반한 객관적인 교사 관찰 시점으로 순화·재구성하세요.
+4. 기재 금지 사항 및 용어 순화 절대 엄수:
+   - 특정 대학명, 외부 기관명, 상호명, 강사명, 교외 대회·수상 실적, 공인어학성적, 모의고사 성적, 사교육 유발 요소, 부모의 직업/사회경제적 지위 암시 내용 절대 제외.
+   - '논문', '소논문' 같은 표현은 반드시 '탐구 보고서', '주제 탐구' 등으로 순화하세요.
+   - 학생의 실명은 절대 적지 마세요(주어 생략).
+5. 출력 형식: 불필요한 제목, 번호, 인사말 없이 나이스에 바로 붙여넣을 수 있는 단일 문단 본문만 출력하세요.
+"""
+    user_prompt = f"""
+[작성 영역]: {main_cat} > {sub_type}
+
+[전체 학생 공통 활동 배경 / 교과 성취기준]:
+{common_context if common_context else "별도 지정 없음"}
+
+[학생 희망 진로 / 관심 분야]:
+{career if career else "미지정"}
+
+[교사 개별 관찰 내용]:
+{teacher_notes if teacher_notes else "없음"}
+
+[학생 구글 설문지 응답 (자기평가 기초자료)]:
+{survey_text if survey_text else "없음"}
+
+[학생 제출 보고서 추출 내용]:
+{reports_text if reports_text else "없음"}
+"""
+    for attempt in range(2):
+        try:
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.5,
+                )
+            )
+            return response.text.strip()
+        except Exception as e:
+            if "429" in str(e) and attempt == 0:
+                time.sleep(15)
+                continue
+            raise e
+
 # ---------------------------------------------------------
-# 2. Streamlit 웹 화면 구성
+# 3. Streamlit UI 구성
 # ---------------------------------------------------------
 
-st.set_page_config(page_title="고등학교 창체 특기사항 초안 생성기", layout="wide")
+st.set_page_config(page_title="고등학교 생기부(창체·세특) 초안 작성 도우미", layout="wide")
 
-st.title("📝 고등학교 창체 특기사항 초안 작성 도우미")
-st.caption("학생 보고서와 교사 관찰 내용을 바탕으로 나이스(NEIS) 기재 요령에 맞는 초안을 생성합니다.")
+st.title("📝 고등학교 창체 · 교과 세특 초안 작성 프로그램")
+st.caption("학생 보고서, 교사 관찰 메모, 구글 설문지 응답을 종합하여 활동별 맞춤 템플릿으로 초안을 생성합니다.")
 
-# 사이드바: 설정 및 API 키 입력
+# 사이드바 설정
 with st.sidebar:
-    st.header("⚙️ 설정")
-    api_key = st.text_input("Gemini API Key 입력", type="password", help="Google AI Studio에서 발급받은 키를 입력하세요.")
+    st.header("⚙️ 기본 및 템플릿 설정")
+    api_key = st.text_input("Gemini API Key 입력", type="password", help="Google AI Studio에서 발급받은 API 키")
     
-    area = st.selectbox(
-        "창체 영역 선택",
-        ["자율활동", "동아리활동", "진로활동"]
-    )
+    st.divider()
+    main_category = st.selectbox("1. 대분류 영역 선택", list(PROMPT_TEMPLATES.keys()))
     
-    # 영역별 최대 바이트 설정
-    max_bytes = 2100 if area == "진로활동" else 1500
+    cat_info = PROMPT_TEMPLATES[main_category]
+    sub_type = st.selectbox("2. 세부 활동 / 교과 유형 선택", list(cat_info["subtypes"].keys()))
+    
+    selected_template = cat_info["subtypes"][sub_type]
+    st.info(f"**📌 선택된 템플릿 핵심:**\n{selected_template['desc']}")
+    
+    max_bytes = cat_info["max_bytes"]
+    max_chars_slider = 700 if max_bytes == 2100 else 500
     target_chars = st.slider(
         "목표 글자 수 (공백 포함 대략치)",
         min_value=150,
-        max_value=700 if area == "진로활동" else 500,
-        value=450 if area != "진로활동" else 600,
+        max_value=max_chars_slider,
+        value=cat_info["default_chars"],
         step=50
     )
     
     st.divider()
     st.warning(
-        "**🔒 개인정보 보호 주의**\n\n"
-        "외부 AI API를 사용하므로 학생의 **실명, 학번, 전화번호 등 개인정보는 입력하지 마시고** "
-        "비식별화하여 사용해 주세요."
+        "**🔒 개인정보 보호 안내**\n\n"
+        "- 학생 `이름`은 API로 전송되지 않으며, 설문 응답 및 보고서 본문에 포함된 학생 실명도 자동으로 `'학생'`으로 치환됩니다.\n"
+        "- 구글 시트는 외부 공개 링크보다 **엑셀/CSV 다운로드 후 업로드** 방식을 권장합니다."
     )
 
-# 메인 화면: 좌측(입력) / 우측(결과) 2단 구성
-col1, col2 = st.columns([1, 1])
+# 템플릿 변경 동기화
+current_tpl_key = f"{main_category}::{sub_type}"
+if st.session_state.get("last_tpl_key") != current_tpl_key:
+    st.session_state.last_tpl_key = current_tpl_key
+    st.session_state.editable_guide = selected_template["guide"]
 
-with col1:
-    st.subheader("1. 학생 활동 자료 입력")
-    
-    career_interest = st.text_input("학생 희망 진로 / 관심 분야 (선택)", placeholder="예: 컴퓨터공학, 생명과학, 경영학, 간호학 등")
-    
-    uploaded_files = st.file_uploader(
-        "학생 보고서 / 소감문 파일 업로드 (복수 선택 가능)",
-        type=["pdf", "docx", "hwpx", "txt"],
-        accept_multiple_files=True,
-        help="구형 한글(.hwp) 파일은 한글 프로그램에서 .hwpx 또는 .pdf로 저장 후 업로드하세요."
-    )
-    
-    teacher_notes = st.text_area(
-        "교사 관찰 내용 및 활동 개요 (직접 입력)",
-        height=180,
-        placeholder=(
-            "보고서에 없는 교사의 관찰 내용이나 강조할 역량을 자유롭게 적어주세요.\n"
-            "예:\n- 학급 반장으로서 갈등 조정 능력이 뛰어남\n"
-            "- 발표 시 질의응답에 논리적으로 대응함\n"
-            "- 보고서 작성 후 친구들과 피드백을 나누며 내용을 보완함"
+# 상단 공통 설정 패널
+with st.expander(f"🛠️ [공통 설정] 전체 학생 공통 배경 입력 및 '{sub_type}' 프롬프트 확인/수정", expanded=False):
+    p_col1, p_col2 = st.columns([1, 1])
+    with p_col1:
+        common_context = st.text_area(
+            "공통 활동 개요 / 동아리 소개 / 교과 성취기준 (선택 입력)",
+            height=180,
+            placeholder=(
+                "학급·동아리·교과 전체 학생에게 공통으로 적용되는 배경을 한 번만 적어두세요.\n"
+                "예 (동아리): '빅데이터 탐구반 - 1학기 파이썬 데이터 분석 및 공공데이터 시각화 프로젝트'\n"
+                "예 (교과 세특): '확률과 통계 - [12확통03-02] 통계적 추정 단원 연계 설문 데이터 분석 수행평가'"
+            )
         )
-    )
-    
-    # 업로드된 파일 텍스트 미리보기
-    extracted_reports_text = ""
-    if uploaded_files:
-        for f in uploaded_files:
-            content = extract_text_from_file(f)
-            extracted_reports_text += f"\n--- [파일명: {f.name}] ---\n{content}\n"
-            
-        with st.expander(f"📄 추출된 보고서 텍스트 확인 ({len(uploaded_files)}개 파일)"):
-            st.text(extracted_reports_text[:3000] + ("\n... (이하 생략)" if len(extracted_reports_text) > 3000 else ""))
+    with p_col2:
+        st.text_area(
+            f"'{sub_type}' 전용 프롬프트 지침 (직접 수정 가능)",
+            key="editable_guide",
+            height=150
+        )
+        if st.button("🔄 기본 프롬프트로 복원", use_container_width=True):
+            st.session_state.editable_guide = selected_template["guide"]
+            st.rerun()
 
-    generate_btn = st.button("✨ 특기사항 초안 생성하기", type="primary", use_container_width=True)
+# 메인 3개 탭 구성
+tab_single, tab_batch, tab_survey = st.tabs([
+    "👤 개별 학생 작성",
+    "👥 엑셀 일괄 작성",
+    "📋 구글 설문지 응답 연동"
+])
 
-# 세션 상태 초기화
-if "draft_result" not in st.session_state:
-    st.session_state.draft_result = ""
+# =========================================================
+# TAB 1: 개별 학생 작성
+# =========================================================
+with tab_single:
+    col1, col2 = st.columns([1, 1])
 
-# 초안 생성 로직
-if generate_btn:
-    if not api_key:
-        st.error("좌측 사이드바에 Gemini API Key를 먼저 입력해 주세요.")
-    elif not extracted_reports_text and not teacher_notes:
-        st.warning("보고서 파일을 업로드하거나 교사 관찰 내용을 입력해 주세요.")
-    else:
-        with st.spinner("보고서를 분석하여 나이스 규정에 맞는 초안을 작성 중입니다..."):
-            try:
-                client = genai.Client(api_key=api_key)
-                
-                system_instruction = f"""
-당신은 대한민국 고등학교의 베테랑 교사이자 생활기록부 기재 전문가입니다.
-제공된 학생의 보고서 내용과 교사의 관찰 메모를 바탕으로 '{area}' 특기사항 초안을 작성하세요.
+    with col1:
+        st.subheader(f"1. 학생 자료 입력 ({main_category} > {sub_type})")
+        single_career = st.text_input("학생 희망 진로 / 관심 분야 (선택)", placeholder="예: 컴퓨터공학, 생명과학, 경영학 등")
+        
+        single_files = st.file_uploader(
+            "학생 보고서 / 활동지 업로드 (복수 선택 가능)",
+            type=["pdf", "docx", "hwpx", "txt"],
+            accept_multiple_files=True,
+            key="single_uploader"
+        )
+        
+        single_notes = st.text_area(
+            "교사 관찰 내용 / 설문 답변 붙여넣기",
+            height=180,
+            placeholder="교사의 관찰 내용이나 학생의 활동 소감문을 자유롭게 적어주세요."
+        )
+        
+        single_extracted_text = ""
+        if single_files:
+            for f in single_files:
+                single_extracted_text += f"\n--- [파일명: {f.name}] ---\n{extract_text_from_file(f)}\n"
+            with st.expander(f"📄 추출된 보고서 텍스트 미리보기 ({len(single_files)}개)"):
+                st.text(single_extracted_text[:3000] + ("\n... (이하 생략)" if len(single_extracted_text) > 3000 else ""))
 
-[필수 작성 규칙]
-1. 문체: 모든 문장은 반드시 나이스(NEIS) 특기사항 형식인 명사형 종결 어미('~함.', '~임.', '~보임.', '~기여함.', '~드러냄.' 등)로 끝맺으세요.
-2. 분량: 공백 포함 약 {target_chars}자 내외 (절대 {max_bytes}바이트를 초과하지 않도록 작성).
-3. 내용 구성:
-   - 활동 계기 및 동기 -> 구체적인 탐구/활동 과정(보고서의 핵심 개념, 탐구 방법, 결과 등을 구체적으로 녹여냄) -> 활동을 통해 배우고 성장한 점(역량 및 태도 변화).
-   - 학생의 희망 진로가 주어진 경우, 억지스럽지 않게 자연스럽게 연계하세요.
-4. 객관성 및 구체성:
-   - '성실함', '우수함' 같은 추상적 미사여구만 나열하지 말고, 보고서 내용에 근거한 구체적인 행동과 사고 과정을 서술하세요.
-   - 보고서 원문을 그대로 베끼지 말고 교사가 학생을 관찰하고 평가한 시점으로 재구성하세요.
-5. 기재 금지 사항 절대 엄수:
-   - 특정 대학명, 기관명, 상호명, 강사명 기재 금지.
-   - 교외상, 공인어학성적, 모의고사 성적, 사교육 유발 요소, 부모의 사회경제적 지위 암시 내용 제외.
-   - 학생의 실명은 적지 마세요(주어 생략).
-6. 출력 형식: 불필요한 인사말이나 제목 없이, 나이스에 바로 복사해서 붙여넣을 수 있는 본문 텍스트(단일 문단)만 출력하세요.
-"""
-                user_prompt = f"""
-[창체 영역]: {area}
-[학생 희망 진로]: {career_interest if career_interest else "미지정"}
+        single_btn = st.button("✨ 선택된 템플릿으로 초안 생성", type="primary", use_container_width=True)
 
-[교사 관찰 내용]:
-{teacher_notes if teacher_notes else "없음"}
+    if "single_draft" not in st.session_state:
+        st.session_state.single_draft = ""
 
-[학생 보고서 추출 내용]:
-{extracted_reports_text if extracted_reports_text else "없음"}
-"""
-                response = client.models.generate_content(
-                    model="gemini-2.5-flash",
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        temperature=0.5,
+    if single_btn:
+        if not api_key:
+            st.error("좌측 사이드바에 Gemini API Key를 먼저 입력해 주세요.")
+        elif not single_extracted_text and not single_notes:
+            st.warning("보고서 파일을 업로드하거나 관찰 내용을 입력해 주세요.")
+        else:
+            with st.spinner(f"'{sub_type}' 템플릿으로 초안을 작성 중입니다..."):
+                try:
+                    client = genai.Client(api_key=api_key)
+                    st.session_state.single_draft = generate_draft(
+                        client, main_category, sub_type, max_bytes, target_chars,
+                        st.session_state.editable_guide, common_context,
+                        single_career, single_notes, reports_text=single_extracted_text
                     )
-                )
-                st.session_state.draft_result = response.text.strip()
+                except Exception as e:
+                    st.error(f"생성 중 오류: {str(e)}")
+
+    with col2:
+        st.subheader("2. 생성된 초안 (수정 가능)")
+        edited_single = st.text_area(
+            "초안 확인 및 수정 (수정 후 바깥 영역 클릭 시 바이트 갱신)",
+            value=st.session_state.single_draft,
+            height=350
+        )
+        
+        c_bytes = calculate_neis_bytes(edited_single)
+        c_chars = len(edited_single)
+        
+        m1, m2 = st.columns(2)
+        m1.metric("글자 수 (공백 포함)", f"{c_chars} 자")
+        delta_txt = f"여유 {max_bytes - c_bytes} B" if c_bytes <= max_bytes else f"초과 {c_bytes - max_bytes} B"
+        m2.metric(f"나이스 바이트 (최대 {max_bytes} B)", f"{c_bytes} B", delta=delta_txt,
+                  delta_color="normal" if c_bytes <= max_bytes else "inverse")
+        
+        if c_bytes > max_bytes:
+            st.error(f"⚠️ 나이스 입력 제한({max_bytes} B)을 초과했습니다.")
+        elif c_bytes > 0:
+            st.success("✅ 나이스 입력 가능 분량입니다.")
+
+# =========================================================
+# TAB 2: 엑셀 일괄 작성
+# =========================================================
+with tab_batch:
+    st.subheader(f"1단계: 엑셀 명단 및 보고서 일괄 업로드 (적용 템플릿: {sub_type})")
+    
+    st.download_button(
+        label="📥 일괄 작성용 엑셀 양식 다운로드 (.xlsx)",
+        data=create_sample_excel(),
+        file_name="생기부_일괄작성_양식.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    
+    b_col1, b_col2 = st.columns([1, 1])
+    with b_col1:
+        excel_file = st.file_uploader("① 작성 완료된 학생 명단 엑셀 (.xlsx)", type=["xlsx"], key="batch_excel")
+    with b_col2:
+        batch_reports = st.file_uploader(
+            "② 전체 학생 보고서 파일 업로드 (파일명 앞에 학번/번호 필수)",
+            type=["pdf", "docx", "hwpx", "txt"],
+            accept_multiple_files=True,
+            key="batch_uploader"
+        )
+
+    if excel_file is not None:
+        try:
+            df_students = pd.read_excel(excel_file, dtype={"번호": str})
+            required_cols = ["번호", "희망진로", "교사관찰내용"]
+            missing_cols = [c for c in required_cols if c not in df_students.columns]
+            
+            if missing_cols:
+                st.error(f"엑셀 파일에 필수 열이 누락되었습니다: {', '.join(missing_cols)}")
+            else:
+                name_col = next((c for c in df_students.columns if "이름" in c), None)
                 
+                preview_rows = []
+                matched_map = {}
+                for idx, row in df_students.iterrows():
+                    sid = str(row["번호"]).strip()
+                    matched_files = match_files_for_student(sid, batch_reports)
+                    matched_map[idx] = matched_files
+                    has_notes = pd.notna(row["교사관찰내용"]) and str(row["교사관찰내용"]).strip() != ""
+                    
+                    preview_rows.append({
+                        "번호": sid,
+                        "이름": row[name_col] if name_col and pd.notna(row[name_col]) else "-",
+                        "희망진로": row["희망진로"] if pd.notna(row["희망진로"]) else "-",
+                        "매칭된 보고서 파일": ", ".join([f.name for f in matched_files]) if matched_files else "(없음)",
+                        "교사관찰": "있음" if has_notes else "없음",
+                        "상태": "준비됨" if (matched_files or has_notes) else "자료 없음(건너뜀)"
+                    })
+                
+                st.subheader("2단계: 학생별 파일 매칭 확인")
+                st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
+                
+                opt_col1, _ = st.columns([1, 2])
+                with opt_col1:
+                    delay_sec = st.number_input(
+                        "학생 1명당 대기 시간(초)", min_value=0.5, max_value=10.0, value=4.0, step=0.5,
+                        key="batch_delay"
+                    )
+                
+                if st.button(f"🚀 총 {len(df_students)}명 엑셀 기반 일괄 생성", type="primary", use_container_width=True, key="batch_start"):
+                    if not api_key:
+                        st.error("좌측 사이드바에 Gemini API Key를 먼저 입력해 주세요.")
+                    else:
+                        client = genai.Client(api_key=api_key)
+                        progress_bar = st.progress(0)
+                        status_text = st.empty()
+                        results = []
+                        total = len(df_students)
+                        
+                        for idx, row in df_students.iterrows():
+                            sid = str(row["번호"]).strip()
+                            sname = str(row[name_col]).strip() if (name_col and pd.notna(row[name_col])) else ""
+                            career = str(row["희망진로"]).strip() if pd.notna(row["희망진로"]) else ""
+                            notes = str(row["교사관찰내용"]).strip() if pd.notna(row["교사관찰내용"]) else ""
+                            m_files = matched_map.get(idx, [])
+                            
+                            status_text.info(f"⏳ ({idx + 1}/{total}) {sid}번 학생 초안 생성 중...")
+                            
+                            combined_reports = ""
+                            for mf in m_files:
+                                masked_text = mask_student_name(extract_text_from_file(mf), sname)
+                                combined_reports += f"\n--- [보고서] ---\n{masked_text}\n"
+                            masked_notes = mask_student_name(notes, sname)
+                            
+                            if not combined_reports and not masked_notes:
+                                draft_text, note_status = "", "자료 없음(건너뜀)"
+                            else:
+                                try:
+                                    draft_text = generate_draft(
+                                        client, main_category, sub_type, max_bytes, target_chars,
+                                        st.session_state.editable_guide, common_context,
+                                        career, masked_notes, reports_text=combined_reports
+                                    )
+                                    b_len = calculate_neis_bytes(draft_text)
+                                    note_status = "적합" if b_len <= max_bytes else f"바이트 초과(+{b_len - max_bytes}B)"
+                                except Exception as e:
+                                    draft_text, note_status = f"[오류 발생: {str(e)}]", "오류"
+                                if idx < total - 1:
+                                    time.sleep(delay_sec)
+                            
+                            results.append({
+                                "번호": sid, "이름": sname, "희망진로": career,
+                                "참고 보고서": ", ".join([f.name for f in m_files]),
+                                "생성된 초안": draft_text,
+                                "글자수": len(draft_text),
+                                "나이스 바이트": calculate_neis_bytes(draft_text),
+                                "검토상태": note_status
+                            })
+                            progress_bar.progress((idx + 1) / total)
+                        
+                        st.session_state.batch_result_df = pd.DataFrame(results)
+                        status_text.success(f"🎉 총 {total}명의 초안 작성이 완료되었습니다!")
+                        
+        except Exception as e:
+            st.error(f"엑셀 파일 처리 중 오류: {str(e)}")
+
+    if "batch_result_df" in st.session_state and not st.session_state.batch_result_df.empty:
+        st.divider()
+        st.subheader("3단계: 결과 확인 및 엑셀 다운로드")
+        edited_df = st.data_editor(
+            st.session_state.batch_result_df, use_container_width=True, num_rows="fixed", key="batch_editor",
+            column_config={"생성된 초안": st.column_config.TextColumn(width="large")}
+        )
+        edited_df["글자수"] = edited_df["생성된 초안"].apply(lambda x: len(str(x)) if pd.notna(x) else 0)
+        edited_df["나이스 바이트"] = edited_df["생성된 초안"].apply(calculate_neis_bytes)
+        edited_df["검토상태"] = edited_df["나이스 바이트"].apply(
+            lambda b: "비어있음" if b == 0 else ("적합" if b <= max_bytes else f"초과(+{b - max_bytes}B)")
+        )
+        safe_filename = f"{main_category}_{sub_type}_초안.xlsx".replace(" ", "").replace("/", "_")
+        st.download_button(
+            label=f"💾 엑셀 다운로드 ({safe_filename})", data=export_result_excel(edited_df),
+            file_name=safe_filename, mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary", use_container_width=True, key="batch_download"
+        )
+
+# =========================================================
+# TAB 3: 구글 설문지 응답 연동
+# =========================================================
+with tab_survey:
+    st.subheader(f"1단계: 구글 설문지 응답 불러오기 (적용 템플릿: {sub_type})")
+    
+    load_mode = st.radio(
+        "구글 설문지 응답 불러오기 방식 선택",
+        ["📁 응답 시트 파일 업로드 (.xlsx / .csv) - 보안 권장", "🔗 구글 스프레드시트 URL 실시간 연동"],
+        horizontal=True
+    )
+    
+    survey_df = None
+    
+    if load_mode.startswith("📁"):
+        st.caption("구글 설문지에 연결된 구글 스프레드시트에서 **[파일 > 다운로드 > Microsoft Excel(.xlsx) 또는 CSV]**로 저장한 파일을 그대로 올리세요.")
+        survey_file = st.file_uploader("구글 설문지 응답 파일 업로드 (.xlsx, .csv)", type=["xlsx", "csv"], key="survey_file_uploader")
+        if survey_file is not None:
+            try:
+                if survey_file.name.endswith(".csv"):
+                    survey_df = pd.read_csv(survey_file, dtype=str)
+                else:
+                    survey_df = pd.read_excel(survey_file, dtype=str)
+                st.session_state.loaded_survey_df = survey_df
             except Exception as e:
-                st.error(f"생성 중 오류가 발생했습니다: {str(e)}")
+                st.error(f"파일 읽기 오류: {str(e)}")
+    else:
+        st.caption("구글 시트 공유 설정이 '링크가 있는 모든 사용자(뷰어)'인 경우 바로 불러올 수 있습니다. (개인정보 보호를 위해 실명이 없는 설문에만 권장)")
+        u_col1, u_col2 = st.columns([4, 1])
+        with u_col1:
+            gsheet_url = st.text_input("구글 스프레드시트 URL 입력", placeholder="https://docs.google.com/spreadsheets/d/...")
+        with u_col2:
+            st.write("")
+            st.write("")
+            fetch_btn = st.button("🔄 시트 불러오기", use_container_width=True)
+            
+        if fetch_btn and gsheet_url:
+            try:
+                with st.spinner("구글 시트 데이터를 불러오는 중입니다..."):
+                    st.session_state.loaded_survey_df = load_google_sheet_from_url(gsheet_url)
+                st.success(f"✅ 총 {len(st.session_state.loaded_survey_df)}건의 설문 응답을 불러왔습니다.")
+            except Exception as e:
+                st.error(str(e))
+                
+    if "loaded_survey_df" in st.session_state and st.session_state.loaded_survey_df is not None:
+        survey_df = st.session_state.loaded_survey_df
+        cols = list(survey_df.columns)
+        
+        st.divider()
+        st.subheader("2단계: 설문 문항(열) 매핑 및 추가 보고서 업로드")
+        
+        # 열 자동 추천 함수
+        def find_default_col(keywords, include_none=False):
+            options = (["(선택 안 함)"] + cols) if include_none else cols
+            for i, c in enumerate(options):
+                if any(k in str(c) for k in keywords):
+                    return i
+            return 0
+            
+        m_col1, m_col2, m_col3 = st.columns(3)
+        with m_col1:
+            id_col = st.selectbox("학번 / 번호 열", cols, index=find_default_col(["학번", "번호"]))
+        with m_col2:
+            name_opts = ["(선택 안 함)"] + cols
+            name_col_sel = st.selectbox("이름 열 (AI 미전송 · 자동 마스킹)", name_opts, index=find_default_col(["이름", "성명"], include_none=True))
+        with m_col3:
+            career_opts = ["(선택 안 함)"] + cols
+            career_col_sel = st.selectbox("희망 진로 열 (선택)", career_opts, index=find_default_col(["진로", "관심"], include_none=True))
+            
+        # 초안 참조용 설문 문항 자동 추천 (타임스탬프, 이메일, 학번, 이름, 진로 열 제외)
+        exclude_set = {id_col, name_col_sel, career_col_sel}
+        default_qa_cols = [
+            c for c in cols
+            if c not in exclude_set and not any(skip in str(c).lower() for skip in ["타임스탬프", "timestamp", "이메일", "email"])
+        ]
+        
+        selected_qa_cols = st.multiselect(
+            "초안 작성에 참조할 설문 문항 선택 (복수 선택 가능)",
+            options=cols,
+            default=default_qa_cols,
+            help="선택한 설문 문항의 질문과 학생 답변이 AI에게 구조화되어 전달됩니다."
+        )
+        
+        # 선택적 보고서 파일 추가 업로드 (설문 + 보고서 결합 참조)
+        survey_reports = st.file_uploader(
+            "➕ (선택) 학생 보고서 파일 함께 참조하기 (학번으로 시작하는 파일 자동 매칭)",
+            type=["pdf", "docx", "hwpx", "txt"],
+            accept_multiple_files=True,
+            key="survey_reports_uploader"
+        )
+        
+        # 응답 매칭 미리보기
+        survey_preview = []
+        survey_matched_map = {}
+        for idx, row in survey_df.iterrows():
+            sid = str(row[id_col]).strip() if pd.notna(row[id_col]) else f"행{idx+1}"
+            sname = str(row[name_col_sel]).strip() if (name_col_sel != "(선택 안 함)" and pd.notna(row[name_col_sel])) else "-"
+            m_files = match_files_for_student(sid, survey_reports)
+            survey_matched_map[idx] = m_files
+            
+            answered_cnt = sum(1 for c in selected_qa_cols if pd.notna(row[c]) and str(row[c]).strip() != "")
+            survey_preview.append({
+                "학번/번호": sid,
+                "이름": sname,
+                "응답 완료 문항 수": f"{answered_cnt} / {len(selected_qa_cols)}",
+                "추가 매칭 보고서": ", ".join([f.name for f in m_files]) if m_files else "(없음)"
+            })
+            
+        with st.expander(f"📋 불러온 설문 응답 및 보고서 매칭 미리보기 (총 {len(survey_df)}명)", expanded=True):
+            st.dataframe(pd.DataFrame(survey_preview), use_container_width=True, hide_index=True)
+            
+        s_opt1, _ = st.columns([1, 2])
+        with s_opt1:
+            survey_delay = st.number_input(
+                "학생 1명당 대기 시간(초)", min_value=0.5, max_value=10.0, value=4.0, step=0.5,
+                key="survey_delay"
+            )
+            
+        if st.button(f"🚀 설문 응답 기반 총 {len(survey_df)}명 일괄 초안 생성", type="primary", use_container_width=True, key="survey_start"):
+            if not api_key:
+                st.error("좌측 사이드바에 Gemini API Key를 먼저 입력해 주세요.")
+            elif not selected_qa_cols and not survey_reports:
+                st.warning("참조할 설문 문항을 하나 이상 선택하거나 보고서 파일을 업로드해 주세요.")
+            else:
+                client = genai.Client(api_key=api_key)
+                progress_bar = st.progress(0)
+                status_text = st.empty()
+                results = []
+                total = len(survey_df)
+                
+                for idx, row in survey_df.iterrows():
+                    sid = str(row[id_col]).strip() if pd.notna(row[id_col]) else f"행{idx+1}"
+                    sname = str(row[name_col_sel]).strip() if (name_col_sel != "(선택 안 함)" and pd.notna(row[name_col_sel])) else ""
+                    career = str(row[career_col_sel]).strip() if (career_col_sel != "(선택 안 함)" and pd.notna(row[career_col_sel])) else ""
+                    m_files = survey_matched_map.get(idx, [])
+                    
+                    status_text.info(f"⏳ ({idx + 1}/{total}) {sid}번 학생 설문 기반 초안 생성 중...")
+                    
+                    # 설문 문항-응답 쌍 텍스트 구성 및 실명 마스킹
+                    qa_blocks = []
+                    for q_col in selected_qa_cols:
+                        ans = row[q_col]
+                        if pd.notna(ans) and str(ans).strip():
+                            masked_ans = mask_student_name(str(ans).strip(), sname)
+                            qa_blocks.append(f"[질문] {q_col}\n[학생 답변] {masked_ans}")
+                    combined_survey_text = "\n\n".join(qa_blocks)
+                    
+                    # 추가 보고서 텍스트 추출 및 실명 마스킹
+                    combined_reports = ""
+                    for mf in m_files:
+                        masked_rep = mask_student_name(extract_text_from_file(mf), sname)
+                        combined_reports += f"\n--- [보고서] ---\n{masked_rep}\n"
+                        
+                    if not combined_survey_text and not combined_reports:
+                        draft_text, note_status = "", "응답 없음(건너뜀)"
+                    else:
+                        try:
+                            draft_text = generate_draft(
+                                client, main_category, sub_type, max_bytes, target_chars,
+                                st.session_state.editable_guide, common_context,
+                                career, teacher_notes="",
+                                reports_text=combined_reports,
+                                survey_text=combined_survey_text
+                            )
+                            b_len = calculate_neis_bytes(draft_text)
+                            note_status = "적합" if b_len <= max_bytes else f"바이트 초과(+{b_len - max_bytes}B)"
+                        except Exception as e:
+                            draft_text, note_status = f"[오류 발생: {str(e)}]", "오류"
+                        if idx < total - 1:
+                            time.sleep(survey_delay)
+                            
+                    results.append({
+                        "번호": sid,
+                        "이름": sname,
+                        "희망진로": career,
+                        "참고 자료": f"설문({len(qa_blocks)}문항)" + (f" + 보고서({len(m_files)}건)" if m_files else ""),
+                        "생성된 초안": draft_text,
+                        "글자수": len(draft_text),
+                        "나이스 바이트": calculate_neis_bytes(draft_text),
+                        "검토상태": note_status
+                    })
+                    progress_bar.progress((idx + 1) / total)
+                    
+                st.session_state.survey_result_df = pd.DataFrame(results)
+                status_text.success(f"🎉 총 {total}명의 구글 설문 기반 초안 작성이 완료되었습니다!")
 
-with col2:
-    st.subheader("2. 생성된 특기사항 초안 (수정 가능)")
-    
-    edited_draft = st.text_area(
-        "초안 확인 및 수정 (수정 후 바깥 영역을 클릭하거나 Ctrl+Enter를 누르면 바이트 수가 갱신됩니다)",
-        value=st.session_state.draft_result,
-        height=350
-    )
-    
-    # 실시간 바이트 및 글자 수 계산
-    current_bytes = calculate_neis_bytes(edited_draft)
-    current_chars = len(edited_draft)
-    
-    # 바이트 상태 표시
-    metric_col1, metric_col2 = st.columns(2)
-    metric_col1.metric("글자 수 (공백 포함)", f"{current_chars} 자")
-    
-    byte_delta = f"여유 {max_bytes - current_bytes} B" if current_bytes <= max_bytes else f"초과 {current_bytes - max_bytes} B"
-    metric_col2.metric(
-        f"나이스 바이트 (최대 {max_bytes} B)",
-        f"{current_bytes} B",
-        delta=byte_delta,
-        delta_color="normal" if current_bytes <= max_bytes else "inverse"
-    )
-    
-    if current_bytes > max_bytes:
-        st.error(f"⚠️ 나이스 입력 제한({max_bytes} 바이트)을 초과했습니다. 내용을 조금 줄여주세요.")
-    elif current_bytes > 0:
-        st.success("✅ 나이스 입력 가능 분량입니다.")
-
-    st.info("💡 AI가 생성한 초안은 반드시 선생님의 실제 관찰 사실과 대조하여 팩트 체크 및 윤문 후 사용해 주세요.")
+    if "survey_result_df" in st.session_state and not st.session_state.survey_result_df.empty:
+        st.divider()
+        st.subheader("3단계: 설문 기반 초안 확인 및 엑셀 다운로드")
+        
+        edited_survey_df = st.data_editor(
+            st.session_state.survey_result_df, use_container_width=True, num_rows="fixed", key="survey_editor",
+            column_config={"생성된 초안": st.column_config.TextColumn(width="large")}
+        )
+        edited_survey_df["글자수"] = edited_survey_df["생성된 초안"].apply(lambda x: len(str(x)) if pd.notna(x) else 0)
+        edited_survey_df["나이스 바이트"] = edited_survey_df["생성된 초안"].apply(calculate_neis_bytes)
+        edited_survey_df["검토상태"] = edited_survey_df["나이스 바이트"].apply(
+            lambda b: "비어있음" if b == 0 else ("적합" if b <= max_bytes else f"초과(+{b - max_bytes}B)")
+        )
+        
+        safe_filename = f"설문연동_{main_category}_{sub_type}_초안.xlsx".replace(" ", "").replace("/", "_")
+        st.download_button(
+            label=f"💾 설문 기반 초안 엑셀 다운로드 ({safe_filename})",
+            data=export_result_excel(edited_survey_df),
+            file_name=safe_filename,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            use_container_width=True,
+            key="survey_download"
+        )
