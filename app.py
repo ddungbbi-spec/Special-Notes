@@ -1,6 +1,5 @@
 import streamlit as st
-from google import genai
-from google.genai import types
+from openai import OpenAI
 import pypdf
 import docx
 import zipfile
@@ -8,6 +7,7 @@ import xml.etree.ElementTree as ET
 import pandas as pd
 import io
 import re
+import json
 import time
 import urllib.request
 import urllib.error
@@ -117,8 +117,47 @@ PROMPT_TEMPLATES = {
 }
 
 # ---------------------------------------------------------
-# 2. 유틸리티 함수
+# 2. 유틸리티 및 OpenRouter 연동 함수
 # ---------------------------------------------------------
+
+def get_openrouter_client(api_key):
+    """OpenRouter API 클라이언트 생성"""
+    return OpenAI(
+        base_url="https://openrouter.ai/api/v1",
+        api_key=api_key,
+        default_headers={
+            "HTTP-Referer": "http://localhost:8501",
+            "X-Title": "HighSchool Changche Setaek Helper",
+        }
+    )
+
+def fetch_openrouter_models(free_only=False):
+    """OpenRouter 공개 API에서 최신 모델 목록을 조회합니다."""
+    url = "https://openrouter.ai/api/v1/models"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=15) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+        
+    models = []
+    for item in payload.get("data", []):
+        m_id = item.get("id", "")
+        if not m_id:
+            continue
+        if free_only:
+            pricing = item.get("pricing", {}) or {}
+            is_free = (":free" in m_id) or (
+                str(pricing.get("prompt", "")) == "0" and str(pricing.get("completion", "")) == "0"
+            )
+            if not is_free:
+                continue
+        models.append(m_id)
+        
+    models = sorted(list(set(models)))
+    # 무료 자동 라우터가 있으면 맨 위로 배치
+    if "openrouter/free" in models:
+        models.remove("openrouter/free")
+        models.insert(0, "openrouter/free")
+    return models
 
 def extract_text_from_file(uploaded_file):
     """업로드된 파일(PDF, DOCX, HWPX, TXT)에서 텍스트를 추출합니다."""
@@ -262,8 +301,8 @@ def export_result_excel(df):
 
 def generate_draft(client, main_cat, sub_type, max_bytes, target_chars,
                    template_guide, common_context, career, teacher_notes,
-                   reports_text="", survey_text="", model_name="gemini-3.5-flash-lite"):
-    """선택된 모델·템플릿·공통 배경·보고서·구글 설문 응답을 종합해 초안을 생성합니다."""
+                   reports_text="", survey_text="", model_name="openrouter/free"):
+    """OpenRouter API를 호출하여 선택된 모델과 템플릿으로 초안을 생성합니다."""
     system_instruction = f"""
 당신은 대한민국 고등학교의 베테랑 교사이자 학교생활기록부(나이스) 기재 전문가입니다.
 제공된 학생의 보고서, 구글 설문지 기초자료(자기평가), 교사 관찰 메모, 공통 활동 배경을 종합하여 '{main_cat} ({sub_type})' 특기사항 초안을 작성하세요.
@@ -281,7 +320,7 @@ def generate_draft(client, main_cat, sub_type, max_bytes, target_chars,
    - 특정 대학명, 외부 기관명, 상호명, 강사명, 교외 대회·수상 실적, 공인어학성적, 모의고사 성적, 사교육 유발 요소, 부모의 직업/사회경제적 지위 암시 내용 절대 제외.
    - '논문', '소논문' 같은 표현은 반드시 '탐구 보고서', '주제 탐구' 등으로 순화하세요.
    - 학생의 실명은 절대 적지 마세요(주어 생략).
-5. 출력 형식: 불필요한 제목, 번호, 인사말 없이 나이스에 바로 붙여넣을 수 있는 단일 문단 본문만 출력하세요.
+5. 출력 형식: 불필요한 제목, 번호, 인사말, 마크다운 기호 없이 나이스에 바로 붙여넣을 수 있는 단일 문단 한국어 본문만 출력하세요.
 """
     user_prompt = f"""
 [작성 영역]: {main_cat} > {sub_type}
@@ -303,15 +342,16 @@ def generate_draft(client, main_cat, sub_type, max_bytes, target_chars,
 """
     for attempt in range(2):
         try:
-            response = client.models.generate_content(
+            response = client.chat.completions.create(
                 model=model_name,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.5,
-                )
+                messages=[
+                    {"role": "system", "content": system_instruction},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.5,
             )
-            return response.text.strip()
+            content = response.choices[0].message.content
+            return content.strip() if content else ""
         except Exception as e:
             if "429" in str(e) and attempt == 0:
                 time.sleep(15)
@@ -324,47 +364,51 @@ def generate_draft(client, main_cat, sub_type, max_bytes, target_chars,
 
 st.set_page_config(page_title="고등학교 생기부(창체·세특) 초안 작성 도우미", layout="wide")
 
-st.title("📝 고등학교 창체 · 교과 세특 초안 작성 프로그램")
+st.title("📝 고등학교 창체 · 교과 세특 초안 작성 프로그램 (OpenRouter)")
 st.caption("학생 보고서, 교사 관찰 메모, 구글 설문지 응답을 종합하여 활동별 맞춤 템플릿으로 초안을 생성합니다.")
 
 # 사이드바 설정
 with st.sidebar:
-    st.header("⚙️ API 및 AI 모델 설정")
-    api_key = st.text_input("Gemini API Key 입력", type="password", help="Google AI Studio에서 발급받은 API 키")
+    st.header("⚙️ OpenRouter API 및 모델 설정")
+    api_key = st.text_input(
+        "OpenRouter API Key 입력",
+        type="password",
+        placeholder="sk-or-v1-...",
+        help="https://openrouter.ai/keys 에서 발급받은 API 키를 입력하세요."
+    )
     
-    # 사용 가능한 모델 목록 초기화
-    if "available_models" not in st.session_state:
-        st.session_state.available_models = [
-            "gemini-3.5-flash-lite",
-            "gemini-3.5-flash",
-            "gemini-2.5-pro"
+    # 기본 추천 모델 목록 초기화
+    if "openrouter_models" not in st.session_state:
+        st.session_state.openrouter_models = [
+            "openrouter/free",
+            "openai/gpt-4o-mini",
+            "openai/gpt-4o",
+            "anthropic/claude-3.5-sonnet",
+            "anthropic/claude-3.7-sonnet",
+            "google/gemini-2.5-flash",
         ]
 
-    if st.button("🔍 내 API 키 사용 가능 모델 조회", use_container_width=True):
-        if not api_key:
-            st.error("API 키를 먼저 입력해 주세요.")
-        else:
-            try:
-                temp_client = genai.Client(api_key=api_key)
-                fetched = []
-                for m in temp_client.models.list():
-                    name = m.name.replace("models/", "")
-                    if "gemini" in name.lower() and "embedding" not in name.lower():
-                        fetched.append(name)
-                if fetched:
-                    # 권장 모델이 목록에 있으면 맨 앞으로 정렬
-                    if "gemini-3.5-flash-lite" in fetched:
-                        fetched.remove("gemini-3.5-flash-lite")
-                        fetched.insert(0, "gemini-3.5-flash-lite")
-                    st.session_state.available_models = fetched
-                    st.success(f"사용 가능한 모델 {len(fetched)}개를 불러왔습니다.")
-                else:
-                    st.warning("조회된 Gemini 모델이 없습니다.")
-            except Exception as e:
-                st.error(f"모델 조회 실패: {e}")
+    free_only_chk = st.checkbox("무료 모델(:free)만 조회", value=False)
+    if st.button("🔍 OpenRouter 최신 모델 목록 불러오기", use_container_width=True):
+        try:
+            with st.spinner("OpenRouter 모델 목록을 불러오는 중..."):
+                fetched = fetch_openrouter_models(free_only=free_only_chk)
+            if fetched:
+                st.session_state.openrouter_models = fetched
+                st.success(f"{len(fetched)}개 모델을 불러왔습니다.")
+            else:
+                st.warning("조건에 맞는 모델이 없습니다.")
+        except Exception as e:
+            st.error(f"모델 목록 조회 실패: {e}")
 
-    selected_model = st.selectbox("사용할 AI 모델 선택", st.session_state.available_models)
-    custom_model = st.text_input("또는 모델명 직접 입력 (선택)", placeholder="예: gemini-3.5-flash-lite")
+    selected_model = st.selectbox(
+        "사용할 AI 모델 선택 (클릭 후 검색 가능)",
+        st.session_state.openrouter_models
+    )
+    custom_model = st.text_input(
+        "또는 모델 ID 직접 입력 (선택)",
+        placeholder="예: anthropic/claude-sonnet-4"
+    )
     model_name = custom_model.strip() if custom_model.strip() else selected_model
     st.caption(f"현재 적용 모델: `{model_name}`")
 
@@ -468,13 +512,13 @@ with tab_single:
 
     if single_btn:
         if not api_key:
-            st.error("좌측 사이드바에 Gemini API Key를 먼저 입력해 주세요.")
+            st.error("좌측 사이드바에 OpenRouter API Key를 먼저 입력해 주세요.")
         elif not single_extracted_text and not single_notes:
             st.warning("보고서 파일을 업로드하거나 관찰 내용을 입력해 주세요.")
         else:
             with st.spinner(f"[{model_name}] '{sub_type}' 템플릿으로 초안을 작성 중입니다..."):
                 try:
-                    client = genai.Client(api_key=api_key)
+                    client = get_openrouter_client(api_key)
                     st.session_state.single_draft = generate_draft(
                         client, main_category, sub_type, max_bytes, target_chars,
                         st.session_state.editable_guide, common_context,
@@ -565,15 +609,16 @@ with tab_batch:
                 opt_col1, _ = st.columns([1, 2])
                 with opt_col1:
                     delay_sec = st.number_input(
-                        "학생 1명당 대기 시간(초)", min_value=0.5, max_value=10.0, value=4.0, step=0.5,
-                        key="batch_delay"
+                        "학생 1명당 대기 시간(초)", min_value=0.5, max_value=10.0, value=3.0, step=0.5,
+                        key="batch_delay",
+                        help="무료 모델 사용 시 3~4초 권장, 유료 크레딧 모델은 0.5~1초 가능"
                     )
                 
                 if st.button(f"🚀 총 {len(df_students)}명 엑셀 기반 일괄 생성", type="primary", use_container_width=True, key="batch_start"):
                     if not api_key:
-                        st.error("좌측 사이드바에 Gemini API Key를 먼저 입력해 주세요.")
+                        st.error("좌측 사이드바에 OpenRouter API Key를 먼저 입력해 주세요.")
                     else:
-                        client = genai.Client(api_key=api_key)
+                        client = get_openrouter_client(api_key)
                         progress_bar = st.progress(0)
                         status_text = st.empty()
                         results = []
@@ -757,17 +802,17 @@ with tab_survey:
         s_opt1, _ = st.columns([1, 2])
         with s_opt1:
             survey_delay = st.number_input(
-                "학생 1명당 대기 시간(초)", min_value=0.5, max_value=10.0, value=4.0, step=0.5,
+                "학생 1명당 대기 시간(초)", min_value=0.5, max_value=10.0, value=3.0, step=0.5,
                 key="survey_delay"
             )
             
         if st.button(f"🚀 설문 응답 기반 총 {len(survey_df)}명 일괄 초안 생성", type="primary", use_container_width=True, key="survey_start"):
             if not api_key:
-                st.error("좌측 사이드바에 Gemini API Key를 먼저 입력해 주세요.")
+                st.error("좌측 사이드바에 OpenRouter API Key를 먼저 입력해 주세요.")
             elif not selected_qa_cols and not survey_reports:
                 st.warning("참조할 설문 문항을 하나 이상 선택하거나 보고서 파일을 업로드해 주세요.")
             else:
-                client = genai.Client(api_key=api_key)
+                client = get_openrouter_client(api_key)
                 progress_bar = st.progress(0)
                 status_text = st.empty()
                 results = []
