@@ -9,70 +9,15 @@ import io
 import re
 import json
 import time
-import base64
 import urllib.request
 import urllib.error
 from openpyxl.styles import Alignment
 
-try:
-    import fitz  # PyMuPDF (PDF -> 이미지 변환용)
-    HAS_PYMUPDF = True
-except ImportError:
-    HAS_PYMUPDF = False
-
 # ---------------------------------------------------------
-# 1. 활동별 / 교과별 프롬프트 템플릿 정의 (총 14종)
+# 1. 활동별 / 교과별 프롬프트 템플릿 정의
 # ---------------------------------------------------------
 
 PROMPT_TEMPLATES = {
-    "교과 세특 (과학)": {
-        "max_bytes": 1500,
-        "default_chars": 450,
-        "subtypes": {
-            "통합과학1 - 통합 개념·주제 탐구형": {
-                "desc": "2022 개정 통합과학1(과학의 기초·물질과 규칙성·시스템과 상호작용) 다학문 통합 사고 및 주제 탐구 강조",
-                "guide": """- 2022 개정 통합과학1의 핵심 영역(과학의 기초: 측정·단위·신호변환 / 물질과 규칙성: 원소 생성·주기율·화학결합·신소재 / 시스템과 상호작용: 지구·역학적·생명시스템) 중 학생 자료에 나타난 개념을 정확히 반영하여 서술할 것.
-- 물리·화학·생명과학·지구과학의 개념을 개별적으로 암기하는 수준을 넘어, 자연 현상을 통합적이고 시스템적인 관점으로 연결하여 이해한 사고 과정을 부각할 것.
-- 학생 보고서·설문·인포그래픽·관찰 자료에 실제로 제시된 활동과 개념만을 근거로 작성하며, 자료에 없는 단원이나 실험을 임의로 추가하지 말 것.
-- 희망 진로가 제시된 경우 교과 개념 이해에서 출발한 자연스러운 확장 탐구로만 연결할 것."""
-            },
-            "통합과학1 - 실험·관찰·데이터 분석형": {
-                "desc": "통합과학1 탐구 실험(측정·센서, 물질의 성질, 충돌과 안전, 세포막·효소 등) 수행 및 데이터·오차 분석 강조",
-                "guide": """- 통합과학1 탐구 실험 과정에서 문제 인식, 가설 설정, 독립·종속·통제 변인 설정 등 과학적 탐구 절차를 충실히 수행한 모습을 구체적으로 서술할 것.
-- 측정값의 단위·유효숫자·오차 범위를 고려하거나 표·그래프로 자료를 변환하여 규칙성과 상관관계를 논리적으로 해석한 역량을 부각할 것.
-- 실험 결과가 예상과 달랐을 때 측정 오차나 통제 변인의 한계를 스스로 진단하고 개선 방안을 모색한 탐구 태도를 강조할 것.
-- 학생 자료에 실제로 등장한 실험 주제와 결과만을 근거로 작성할 것."""
-            },
-            "통합과학2 - 변화·환경·미래사회 탐구형": {
-                "desc": "2022 개정 통합과학2(변화와 다양성·환경과 에너지·과학과 미래사회) 사회 문제 해결 및 과학적 의사결정 강조",
-                "guide": """- 2022 개정 통합과학2의 핵심 영역(변화와 다양성: 지질시대·자연선택·생물다양성·산화환원·산염기 / 환경과 에너지: 생태계 평형·기후변화·신재생에너지 / 과학과 미래사회: 감염병·빅데이터·AI·과학윤리) 중 학생 자료에 드러난 개념을 정확히 반영할 것.
-- 기후변화, 에너지 전환, 감염병, AI 활용 등 현대 사회의 복합적 문제를 과학적 증거와 데이터에 기반하여 분석하고 합리적 해결 방안이나 윤리적 대안을 제시한 역량을 부각할 것.
-- 과학·기술·사회(STS)의 상호작용을 비판적으로 성찰하며 지속가능한 발전을 고민하는 과학적 소양을 드러낼 것.
-- 학생 자료에 실제로 나타난 주제와 근거만을 사용하여 객관적으로 서술할 것."""
-            },
-            "통합과학2 - 실험·에너지 효율 분석형": {
-                "desc": "통합과학2 화학 변화(산화환원·중화반응) 및 에너지 전환·발전·열효율 실험의 정량적 분석 강조",
-                "guide": """- 화학 변화(산화·환원, 산·염기 중화, 열출입) 또는 에너지 전환(전자기 유도, 전력 수송, 발전·열효율) 관련 실험 및 탐구에서 원리를 적용해 현상을 정량적으로 해석한 과정을 서술할 것.
-- 에너지 손실 요인이나 반응 조건 변화에 따른 결과 차이를 과학적 근거로 설명하고, 효율을 높이거나 조건을 최적화하기 위한 대안을 탐색한 사고력을 부각할 것.
-- 실험 안전 수칙 준수, 모둠 내 역할 분담 및 데이터 공유를 통한 협력적 탐구 태도를 자연스럽게 포함할 것.
-- 제공된 학생 자료에 없는 실험 내용은 절대 지어내지 말 것."""
-            },
-            "물질과 에너지 - 입자·정량 심화 탐구형": {
-                "desc": "2022 개정 진로선택 '물질과 에너지'(상태·용액의 총괄성·반응 엔탈피·반응 속도) 미시적 모형 및 정량 분석 강조",
-                "guide": """- 2022 개정 진로 선택 과목 '물질과 에너지'의 핵심 개념(기체 법칙·이상기체 방정식·분자 간 상호작용·액체와 고체·상평형 / 용액의 농도·묽은 용액의 총괄성 / 반응 엔탈피·열화학 반응식·헤스 법칙 / 반응 속도·활성화 에너지·촉매) 중 학생 자료에 나타난 개념을 정확하고 전문적으로 반영할 것.
-- 거시적인 물질의 성질이나 에너지 변화를 미시적인 입자 수준의 상호작용(분자 간 인력, 유효 충돌, 에너지 장벽 등)과 논리적으로 연결하여 설명하는 화학적 모델링 역량을 핵심으로 부각할 것.
-- 수식·그래프·정량적 데이터를 활용해 조건 변화에 따른 결과를 예측·검증한 수리적 사고력과 심화 탐구 역량을 드러낼 것.
-- 진로 선택 과목의 특성을 살려, 자료에 진로 연계 내용이 있다면 화학 원리에 기반한 전공 적합성으로 자연스럽게 연결하고, 자료에 없는 개념은 임의로 추가하지 말 것."""
-            },
-            "물질과 에너지 - 화학 실험·오차 규명형": {
-                "desc": "'물질과 에너지' 정량 화학 실험(열량계, 총괄성, 기체, 반응 속도)의 정밀 측정 및 이론값-측정값 오차 분석 강조",
-                "guide": """- '물질과 에너지' 교과 관련 정량 실험(기체 압력·부피·분자량 측정, 끓는점 오름·어는점 내림·삼투, 간이 열량계 반응 엔탈피 측정, 농도·온도·촉매에 따른 반응 속도 측정 등) 중 학생이 수행한 실험의 설계와 조작 능력을 구체적으로 서술할 것.
-- 실험 측정값과 이론값 사이의 오차 원인(예: 열량계 열손실, 실제 기체와 이상 기체의 차이, 농도 오차, 용매 증발 등)을 화학적 원리에 근거하여 정밀하게 분석하고 실험 설계 개선안을 도출한 과정을 핵심으로 강조할 것.
-- 반복 측정을 통한 신뢰성 확보, 데이터 그래프화 및 정량 계산의 정확성, 실험실 안전 수칙 준수 태도를 균형 있게 서술할 것.
-- 반드시 제공된 학생 자료에 등장한 실제 실험과 데이터만을 근거로 작성할 것."""
-            }
-        }
-    },
     "창체 - 자율활동": {
         "max_bytes": 1500,
         "default_chars": 450,
@@ -95,17 +40,17 @@ PROMPT_TEMPLATES = {
         "max_bytes": 1500,
         "default_chars": 450,
         "subtypes": {
-            "과학 실험 / 공학·코딩 실습형": {
-                "desc": "가설 설정, 변인 통제, 실험/알고리즘 설계 및 오류 수정(디버깅) 강조",
-                "guide": """- 실험 설계(가설 설정, 변인 통제) 또는 프로젝트 개발(설계, 코딩, 프로토타입 제작)에서의 구체적인 탐구 절차를 드러낼 것.
-- 예상과 다른 실험 결과나 실행 오류(버그)가 발생했을 때 원인을 분석하고 대안을 적용해 개선한 문제 해결 과정을 핵심으로 서술할 것.
-- 실험 안전 수칙 준수, 데이터 기반의 객관적 해석, 팀 내 기술적 기여도를 균형 있게 반영할 것."""
-            },
             "학술 / 탐구·토론형": {
                 "desc": "문헌 조사, 논거 구성, 비판적 사고 및 보고서 심화 탐구 강조",
                 "guide": """- 동아리 주제와 관련된 탐구 질문을 스스로 설정하고, 신뢰성 있는 자료를 분석·종합한 과정을 구체적으로 서술할 것.
 - 토론 및 발표 과정에서 논리적인 근거를 제시하거나, 타인의 의견을 경청하고 건설적인 질문을 던진 태도를 강조할 것.
 - 동아리원과의 피드백을 통해 탐구 내용의 완성도를 높인 협력적 학술 역량을 드러낼 것."""
+            },
+            "과학 실험 / 공학·코딩 실습형": {
+                "desc": "가설 설정, 변인 통제, 실험/알고리즘 설계 및 오류 수정(디버깅) 강조",
+                "guide": """- 실험 설계(가설 설정, 변인 통제) 또는 프로젝트 개발(설계, 코딩, 프로토타입 제작)에서의 구체적인 탐구 절차를 드러낼 것.
+- 예상과 다른 실험 결과나 실행 오류(버그)가 발생했을 때 원인을 분석하고 대안을 적용해 개선한 문제 해결 과정을 핵심으로 서술할 것.
+- 실험 안전 수칙 준수, 데이터 기반의 객관적 해석, 팀 내 기술적 기여도를 균형 있게 반영할 것."""
             },
             "예체능 / 창작·미디어 제작형": {
                 "desc": "기획 의도, 표현 기법 적용, 피드백 반영 및 작품 완성도 향상 강조",
@@ -128,7 +73,7 @@ PROMPT_TEMPLATES = {
             "전공 연계 심화 탐구형": {
                 "desc": "희망 전공 분야의 핵심 이슈 탐구, 해결 방안 모색 및 진로 역량 심화 강조",
                 "guide": """- 희망 진로/전공 분야에 대한 구체적인 관심사에서 출발하여, 관련 사회·학문적 이슈를 심층 탐구한 과정을 상세히 서술할 것.
-- 보고서·인포그래픽·설문에 나타난 전문 개념의 이해도, 탐구 방법의 타당성, 자신만의 대안이나 통찰을 도출한 사고의 깊이를 드러낼 것.
+- 보고서 및 설문에 나타난 전문 개념의 이해도, 탐구 방법의 타당성, 자신만의 대안이나 통찰을 도출한 사고의 깊이를 드러낼 것.
 - 탐구 결과를 통해 희망 진로에 필요한 핵심 역량을 인식하고 향후 학업 계획을 구체화한 모습을 강조할 것."""
             },
             "진로 탐색 / 체험 설계형": {
@@ -138,11 +83,41 @@ PROMPT_TEMPLATES = {
 - 탐색에서 얻은 통찰을 바탕으로 스스로 학습 목표나 진로 로드맵을 수립하는 자기주도성을 강조할 것."""
             }
         }
+    },
+    "교과 세특": {
+        "max_bytes": 1500,
+        "default_chars": 450,
+        "subtypes": {
+            "국어 / 영어 / 인문 교과형": {
+                "desc": "텍스트 심층 독해, 비평적 사고, 논리적 의사소통 및 표현력 강조",
+                "guide": """- 교과 성취기준과 연계하여 작품·지문·텍스트의 핵심 구조와 맥락을 정확히 파악하고 비판적으로 해석하는 능력을 강조할 것.
+- 자신의 견해를 타당한 근거와 적절한 어휘·표현으로 조리 있게 발표하거나 글로 구조화한 수행 과정을 구체적으로 서술할 것.
+- 교과 내 개념 이해를 바탕으로 확장 탐구로 나아간 학업 역량을 드러낼 것(교과 본질에서 벗어나 억지로 진로를 연결하지 말 것)."""
+            },
+            "수학 / 과학 / 정보 교과형": {
+                "desc": "핵심 원리 이해, 수리·과학적 모델링, 논리적 문제 해결 및 탐구 검증 강조",
+                "guide": """- 교과의 핵심 개념·공식·원리를 단순 암기하는 수준을 넘어, 원리를 이해하고 새로운 문제 상황이나 실생활 현상에 적용한 과정을 구체적으로 서술할 것.
+- 풀이 과정의 논리적 엄밀성, 실험·데이터·알고리즘을 활용한 검증 과정, 오류를 스스로 발견하고 수정한 탐구 태도를 부각할 것.
+- 자료에 포함된 수학적·과학적·정보학적 용어와 탐구 논리를 정확하게 반영하여 학업 우수성과 지적 호기심을 드러낼 것."""
+            },
+            "사회 / 역사 / 윤리 교과형": {
+                "desc": "사료·통계 자료 해석, 다각적 관점 분석, 인과관계 파악 및 대안 제시 강조",
+                "guide": """- 교과 개념을 바탕으로 통계, 사료, 지도, 시사 자료 등을 객관적으로 해석하고 사회·역사적 현상의 원인과 구조를 분석한 능력을 서술할 것.
+- 단일한 시각에 치우치지 않고 다양한 이해관계나 윤리적 쟁점을 다각도로 검토하여 합리적인 판단과 대안을 도출한 과정을 강조할 것.
+- 토론이나 탐구 보고서 작성 과정에서 보여준 비판적 사고력과 민주시민으로서의 성찰 태도를 드러낼 것."""
+            },
+            "예체능 / 실기 중심 교과형": {
+                "desc": "이론·실기의 통합 이해, 자기주도 연습, 창의적 표현 및 협력적 태도 강조",
+                "guide": """- 교과의 기본 원리·규칙·이론에 대한 이해를 바탕으로 실기 기능이나 표현 기법을 성실히 익히고 적용한 과정을 서술할 것.
+- 자신의 수행 결과를 스스로 점검하거나 교사·동료의 피드백을 수용하여 기량과 완성도를 향상시킨 성장 과정을 구체적으로 제시할 것.
+- 창의적 표현력, 감상 및 비평 태도, 모둠 활동·경기에서의 배려와 협업 정신을 균형 있게 드러낼 것."""
+            }
+        }
     }
 }
 
 # ---------------------------------------------------------
-# 2. 유틸리티 · 파일 처리 · 데이터 수합 함수
+# 2. 유틸리티 및 OpenRouter 연동 함수
 # ---------------------------------------------------------
 
 def get_openrouter_client(api_key):
@@ -152,12 +127,12 @@ def get_openrouter_client(api_key):
         api_key=api_key,
         default_headers={
             "HTTP-Referer": "http://localhost:8501",
-            "X-Title": "HighSchool Unified Record Helper",
+            "X-Title": "HighSchool Changche Setaek Helper",
         }
     )
 
 def fetch_openrouter_models(free_only=False):
-    """OpenRouter 공개 API에서 최신 모델 목록 조회"""
+    """OpenRouter 공개 API에서 최신 모델 목록을 조회합니다."""
     url = "https://openrouter.ai/api/v1/models"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=15) as response:
@@ -178,13 +153,14 @@ def fetch_openrouter_models(free_only=False):
         models.append(m_id)
         
     models = sorted(list(set(models)))
+    # 무료 자동 라우터가 있으면 맨 위로 배치
     if "openrouter/free" in models:
         models.remove("openrouter/free")
         models.insert(0, "openrouter/free")
     return models
 
 def extract_text_from_file(uploaded_file):
-    """문서 파일(PDF, DOCX, HWPX, TXT)에서 텍스트 추출"""
+    """업로드된 파일(PDF, DOCX, HWPX, TXT)에서 텍스트를 추출합니다."""
     uploaded_file.seek(0)
     file_ext = uploaded_file.name.split('.')[-1].lower()
     text = ""
@@ -219,35 +195,6 @@ def extract_text_from_file(uploaded_file):
         
     return text.strip()
 
-def render_infographic_to_images(uploaded_file, max_pages=2, max_px=1600):
-    """인포그래픽 PDF/이미지를 Vision AI 전송용 [(mime, bytes), ...]로 변환"""
-    uploaded_file.seek(0)
-    raw_bytes = uploaded_file.read()
-    ext = uploaded_file.name.split('.')[-1].lower()
-    images = []
-
-    if ext == "pdf":
-        if not HAS_PYMUPDF:
-            raise ImportError("PDF 인포그래픽 시각 분석을 위해 'pymupdf' 설치가 필요합니다. (pip install pymupdf)")
-        doc = fitz.open(stream=raw_bytes, filetype="pdf")
-        try:
-            for i in range(min(len(doc), max_pages)):
-                page = doc.load_page(i)
-                rect = page.rect
-                longest = max(rect.width, rect.height)
-                zoom = min(2.0, max_px / longest) if longest > 0 else 1.5
-                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-                images.append(("image/jpeg", pix.tobytes("jpeg")))
-        finally:
-            doc.close()
-    elif ext in ["png", "jpg", "jpeg", "webp"]:
-        mime = "image/jpeg" if ext in ["jpg", "jpeg"] else f"image/{ext}"
-        images.append((mime, raw_bytes))
-    else:
-        raise ValueError(f"지원하지 않는 인포그래픽 파일 형식입니다: {uploaded_file.name}")
-
-    return images
-
 def calculate_neis_bytes(text):
     """나이스(NEIS) 기준 바이트 계산 (한글 3B, 영문/숫자/기호/공백 1B, 줄바꿈 2B)"""
     if not isinstance(text, str):
@@ -263,7 +210,7 @@ def calculate_neis_bytes(text):
     return byte_count
 
 def mask_student_name(text, student_name):
-    """텍스트 내 학생 실명을 '학생'으로 비식별화"""
+    """텍스트에 포함된 학생 실명을 '학생'으로 비식별화합니다."""
     if not text or not student_name or pd.isna(student_name):
         return text
     name_str = str(student_name).strip()
@@ -271,32 +218,30 @@ def mask_student_name(text, student_name):
         return text.replace(name_str, "학생")
     return text
 
-def normalize_student_id(raw_id):
-    """학번/번호 비교용 정규화 키 생성"""
-    if raw_id is None or pd.isna(raw_id):
-        return ""
-    s = str(raw_id).strip()
-    if s.endswith(".0"):
-        s = s[:-2]
-    if s.isdigit():
-        return s.lstrip("0") or "0"
-    return s
-
-def extract_leading_digits(filename):
-    """파일명 맨 앞의 학번/번호 숫자 추출"""
-    base = filename.rsplit('.', 1)[0].strip()
-    m = re.match(r"^(\d+)(?=\D|$)", base)
-    return m.group(1) if m else ""
+def match_files_for_student(student_id, uploaded_files):
+    """파일명이 학생 번호(또는 학번)로 시작하는 파일들을 매칭합니다."""
+    if pd.isna(student_id) or not uploaded_files:
+        return []
+    
+    sid = str(student_id).strip()
+    if sid.endswith(".0"):
+        sid = sid[:-2]
+        
+    sid_no_zero = sid.lstrip('0') or '0'
+    pattern = re.compile(rf"^0*{re.escape(sid_no_zero)}(?=\D|$)")
+    
+    return [f for f in uploaded_files if pattern.match(f.name.strip())]
 
 def load_google_sheet_from_url(sheet_url):
-    """구글 스프레드시트 공유 링크에서 CSV로 데이터 로드"""
+    """구글 스프레드시트 공유 링크에서 데이터를 DataFrame으로 불러옵니다."""
     match_id = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", sheet_url)
     if not match_id:
-        raise ValueError("올바른 구글 스프레드시트 URL이 아닙니다.")
+        raise ValueError("올바른 구글 스프레드시트 URL이 아닙니다. ('/spreadsheets/d/...' 형태여야 합니다.)")
     
     sheet_id = match_id.group(1)
     match_gid = re.search(r"gid=(\d+)", sheet_url)
     gid_param = f"&gid={match_gid.group(1)}" if match_gid else ""
+    
     export_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv{gid_param}"
     
     req = urllib.request.Request(export_url, headers={"User-Agent": "Mozilla/5.0"})
@@ -304,25 +249,27 @@ def load_google_sheet_from_url(sheet_url):
         with urllib.request.urlopen(req, timeout=15) as response:
             raw_bytes = response.read()
     except urllib.error.HTTPError as e:
-        raise PermissionError(f"구글 시트 접근 실패 (HTTP {e.code}). 시트를 다운로드하여 업로드해 주세요.")
+        raise PermissionError(f"구글 시트 접근 실패 (HTTP {e.code}). 시트가 비공개 상태라면 파일을 다운로드해 업로드해 주세요.")
         
     head_preview = raw_bytes[:300].decode("utf-8", errors="ignore").lower()
     if "<html" in head_preview or "<!doctype html" in head_preview:
         raise PermissionError(
-            "비공개 구글 시트입니다. [파일 > 다운로드 > .xlsx 또는 .csv]로 저장 후 파일 업로드 방식을 사용해 주세요."
+            "비공개 구글 시트입니다. 보안을 위해 구글 시트에서 [파일 > 다운로드 > .xlsx 또는 .csv]로 내려받아 "
+            "'파일 업로드' 방식을 사용해 주세요. (또는 시트 공유 설정을 '링크가 있는 모든 사용자 뷰어'로 변경)"
         )
+        
     return pd.read_csv(io.BytesIO(raw_bytes), dtype=str)
 
 def create_sample_excel():
-    """학급 통합 수합용 기본 명단·교사관찰 엑셀 양식 생성"""
+    """일괄 작성용 샘플 엑셀 파일 생성"""
     sample_df = pd.DataFrame({
         "번호": ["10101", "10102", "10103"],
         "이름(AI미전송)": ["김OO", "이OO", "박OO"],
-        "희망진로": ["화학공학", "생명과학", "신소재공학"],
+        "희망진로": ["컴퓨터공학", "생명과학", "경영학"],
         "교사관찰내용": [
-            "간이 열량계 실험 시 열손실 오차 원인을 스스로 분석하고 이중 단열을 제안함. 발표 시 논리적으로 응답함.",
-            "운동량과 충격량 단원 탐구 시 충돌 시간과 평균 힘의 관계를 그래프로 시각화하고 친구들에게 알기 쉽게 설명함.",
-            "기후변화와 에너지 전환 단원에서 지역 전력 통계를 해석하며 신재생 에너지의 효율 개선 방안을 적극적으로 발표함."
+            "수업/활동 중 핵심 개념을 빠르게 파악하고 모둠원의 질문을 친절히 설명함. 발표 시 논리적으로 응답함.",
+            "실험 및 탐구 과정에서 오차의 원인을 스스로 분석하며 끝까지 해결하려는 끈기를 보임.",
+            "자료 조사와 핵심 요약 능력이 뛰어나며, 토론 시 다양한 관점을 제시해 논의를 풍부하게 만듦."
         ]
     })
     output = io.BytesIO()
@@ -332,253 +279,66 @@ def create_sample_excel():
         ws.column_dimensions['A'].width = 12
         ws.column_dimensions['B'].width = 16
         ws.column_dimensions['C'].width = 18
-        ws.column_dimensions['D'].width = 72
+        ws.column_dimensions['D'].width = 65
     return output.getvalue()
 
 def export_result_excel(df):
-    """결과 DataFrame을 보기 좋은 서식으로 엑셀 변환"""
+    """결과 DataFrame을 서식이 적용된 엑셀 파일로 변환"""
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        df.to_excel(writer, index=False, sheet_name="통합초안결과")
-        ws = writer.sheets["통합초안결과"]
+        df.to_excel(writer, index=False, sheet_name="초안결과")
+        ws = writer.sheets["초안결과"]
         
-        width_rules = {
-            "번호": 12, "이름": 14, "희망진로": 16,
-            "수합된 자료": 34, "인포그래픽 시각 분석": 55,
-            "생성된 초안": 78, "글자수": 10, "나이스 바이트": 14, "검토상태": 14
-        }
-        for idx, col_name in enumerate(df.columns, start=1):
-            col_letter = ws.cell(row=1, column=idx).column_letter
-            ws.column_dimensions[col_letter].width = width_rules.get(col_name, 20)
+        col_widths = {'A': 12, 'B': 14, 'C': 16, 'D': 25, 'E': 75, 'F': 10, 'G': 14, 'H': 14}
+        for col, width in col_widths.items():
+            if col in ws.column_dimensions:
+                ws.column_dimensions[col].width = width
                 
         for row in ws.iter_rows(min_row=2):
             for cell in row:
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
     return output.getvalue()
 
-def aggregate_student_records(excel_df, survey_df, survey_cfg, report_files, infographic_files):
-    """4가지 입력 소스를 학번(번호) 및 이름 기준으로 학생별 단일 레코드로 통합 수합"""
-    records = {}
-
-    def ensure_record(norm_id, display_id):
-        if norm_id not in records:
-            records[norm_id] = {
-                "norm_id": norm_id,
-                "display_id": display_id,
-                "name": "",
-                "career": "",
-                "teacher_notes": "",
-                "survey_qa": [],
-                "report_files": [],
-                "infographic_files": [],
-            }
-        return records[norm_id]
-
-    if excel_df is not None and "번호" in excel_df.columns:
-        name_col = next((c for c in excel_df.columns if "이름" in c or "성명" in c), None)
-        for _, row in excel_df.iterrows():
-            raw_id = row["번호"]
-            norm_id = normalize_student_id(raw_id)
-            if not norm_id:
-                continue
-            disp_id = str(raw_id).strip()
-            if disp_id.endswith(".0"):
-                disp_id = disp_id[:-2]
-            rec = ensure_record(norm_id, disp_id)
-            
-            if name_col and pd.notna(row[name_col]) and str(row[name_col]).strip():
-                rec["name"] = str(row[name_col]).strip()
-            if "희망진로" in excel_df.columns and pd.notna(row["희망진로"]) and str(row["희망진로"]).strip():
-                rec["career"] = str(row["희망진로"]).strip()
-            if "교사관찰내용" in excel_df.columns and pd.notna(row["교사관찰내용"]) and str(row["교사관찰내용"]).strip():
-                rec["teacher_notes"] = str(row["교사관찰내용"]).strip()
-
-    if survey_df is not None and survey_cfg:
-        id_col = survey_cfg["id_col"]
-        name_col_sel = survey_cfg["name_col"]
-        career_col_sel = survey_cfg["career_col"]
-        qa_cols = survey_cfg["qa_cols"]
-        dedup_latest = survey_cfg.get("dedup_latest", True)
-
-        for idx, row in survey_df.iterrows():
-            raw_id = row[id_col] if (id_col in survey_df.columns and pd.notna(row[id_col])) else f"설문행{idx+1}"
-            norm_id = normalize_student_id(raw_id)
-            if not norm_id:
-                continue
-            disp_id = str(raw_id).strip()
-            if disp_id.endswith(".0"):
-                disp_id = disp_id[:-2]
-            rec = ensure_record(norm_id, disp_id)
-
-            if not rec["name"] and name_col_sel != "(선택 안 함)" and pd.notna(row[name_col_sel]):
-                rec["name"] = str(row[name_col_sel]).strip()
-            if not rec["career"] and career_col_sel != "(선택 안 함)" and pd.notna(row[career_col_sel]):
-                rec["career"] = str(row[career_col_sel]).strip()
-
-            qa_list = []
-            for q_col in qa_cols:
-                if q_col in survey_df.columns and pd.notna(row[q_col]) and str(row[q_col]).strip():
-                    qa_list.append((q_col, str(row[q_col]).strip()))
-
-            if qa_list:
-                if dedup_latest:
-                    rec["survey_qa"] = qa_list
-                else:
-                    rec["survey_qa"].extend(qa_list)
-
-    def attach_files(files, target_key):
-        if not files:
-            return
-        for uf in files:
-            matched_norm = None
-            lead_digits = extract_leading_digits(uf.name)
-            if lead_digits:
-                cand_norm = normalize_student_id(lead_digits)
-                if cand_norm not in records:
-                    ensure_record(cand_norm, lead_digits)
-                matched_norm = cand_norm
-            else:
-                for k, r in records.items():
-                    if r["name"] and len(r["name"]) >= 2 and r["name"] in uf.name:
-                        matched_norm = k
-                        break
-                if matched_norm is None:
-                    fallback_id = uf.name.rsplit('.', 1)[0].strip()
-                    ensure_record(fallback_id, fallback_id)
-                    matched_norm = fallback_id
-
-            records[matched_norm][target_key].append(uf)
-
-    attach_files(report_files, "report_files")
-    attach_files(infographic_files, "infographic_files")
-
-    def sort_key(item):
-        k = item["norm_id"]
-        return (0, int(k), "") if k.isdigit() else (1, 0, k)
-
-    return sorted(records.values(), key=sort_key)
-
-# ---------------------------------------------------------
-# 3. 2단계 연쇄 생성 엔진
-#    [1단계] 인포그래픽 정밀 시각 분석 -> [2단계] 분석 결과 필수 반영 통합 초안 생성
-# ---------------------------------------------------------
-
-def analyze_infographic_stage1(client, images, main_cat, sub_type, common_context,
-                               model_name="google/gemini-2.5-flash"):
-    """
-    [1단계] 인포그래픽 이미지를 시각적·내용적으로 정밀 분석합니다.
-    이 분석 결과는 2단계 초안 생성의 필수 근거로 전달됩니다.
-    """
+def generate_draft(client, main_cat, sub_type, max_bytes, target_chars,
+                   template_guide, common_context, career, teacher_notes,
+                   reports_text="", survey_text="", model_name="openrouter/free"):
+    """OpenRouter API를 호출하여 선택된 모델과 템플릿으로 초안을 생성합니다."""
     system_instruction = f"""
-당신은 대한민국 고등학교의 2022 개정 교육과정 및 시각 자료(인포그래픽) 평가 전문가입니다.
-첨부된 학생 인포그래픽 이미지를 꼼꼼히 읽고, '{main_cat} ({sub_type})' 관점에서 작품의 내용과 시각화 역량을 객관적으로 분석하세요.
-
-[분석 원칙]
-1. 이미지에서 실제로 확인되는 제목, 소제목, 본문 텍스트, 수치·통계, 그래프, 도식, 입자 모형, 흐름도, 아이콘, 색상 대비 등만을 근거로 구체적으로 기술하세요.
-2. 이미지에 없는 내용은 절대 추측하거나 지어내지 마세요.
-3. 이미지에 학생 이름이나 학번이 적혀 있더라도 출력에는 실명과 학번을 절대 포함하지 마세요.
-4. 아래 4개 항목 형식으로 간결하고 명확하게 작성하세요:
-- **핵심 주제 및 교과 개념:** (인포그래픽에서 다룬 구체적 주제, 과학/교과 핵심 용어 및 개념 이해도)
-- **시각화 및 정보 구조화 전략:** (도표, 그래프, 모형, 흐름도, 색상·배치 등 복잡한 정보를 직관적으로 표현한 구체적 방식)
-- **우수한 역량 및 창의성:** (생기부 초안에 반영할 만한 학생만의 탐구력·표현력·창의적 강점)
-- **보완 및 지도 포인트(교사 참고용):** (초안에는 쓰지 않지만 지도 시 참고할 보완점 1가지)
-"""
-    user_text = f"""
-[대상 영역]: {main_cat} > {sub_type}
-[공통 활동/수행평가 배경]: {common_context if common_context else "별도 지정 없음"}
-
-첨부된 인포그래픽 작품 이미지({len(images)}장)를 정밀 분석해 주세요.
-"""
-    user_content = [{"type": "text", "text": user_text}]
-    for mime, img_bytes in images:
-        b64 = base64.b64encode(img_bytes).decode("utf-8")
-        user_content.append({
-            "type": "image_url",
-            "image_url": {"url": f"data:{mime};base64,{b64}"}
-        })
-
-    for attempt in range(2):
-        try:
-            response = client.chat.completions.create(
-                model=model_name,
-                messages=[
-                    {"role": "system", "content": system_instruction},
-                    {"role": "user", "content": user_content},
-                ],
-                temperature=0.35,
-            )
-            return (response.choices[0].message.content or "").strip()
-        except Exception as e:
-            err_msg = str(e)
-            if "429" in err_msg and attempt == 0:
-                time.sleep(15)
-                continue
-            if any(k in err_msg.lower() for k in ["image", "vision", "multimodal", "unsupported"]):
-                raise RuntimeError(
-                    f"선택하신 모델(`{model_name}`)이 인포그래픽 이미지(비전) 입력을 지원하지 않을 수 있습니다. "
-                    f"좌측에서 `google/gemini-2.5-flash`, `openai/gpt-4o-mini`, `anthropic/claude-3.5-sonnet` 등 비전 지원 모델을 선택해 주세요.\n(원본 오류: {err_msg})"
-                )
-            raise e
-
-def generate_final_draft_stage2(client, main_cat, sub_type, max_bytes, target_chars,
-                                template_guide, common_context, career, teacher_notes,
-                                survey_text="", reports_text="", infographic_analysis="",
-                                model_name="google/gemini-2.5-flash"):
-    """
-    [2단계] 교사 관찰, 구글 설문, 보고서 텍스트, 그리고 [1단계 인포그래픽 시각 분석 결과]를
-    모두 통합하여 최종 나이스(NEIS) 특기사항 초안을 생성합니다.
-    """
-    has_info_analysis = bool(infographic_analysis and infographic_analysis.strip())
-
-    infographic_mandatory_rule = """
-[인포그래픽 분석 결과 필수 반영 규칙]
-- [⑥ 인포그래픽 작품 시각 분석 결과]에 정리된 핵심 탐구 주제, 교과 개념, 구체적인 시각화 기법(도식화, 그래프·입자 모형 활용, 정보 구조화, 직관적 전달력 등)과 창의적 강점을 **최종 초안에 반드시 구체적으로 녹여내세요.**
-- 다른 자료(보고서·설문·교사관찰)와 함께 하나의 흐름으로 자연스럽게 연결하되, 인포그래픽 제작을 통해 드러난 시각적 소통 역량과 정보 재구성 능력이 뚜렷하게 드러나야 합니다.
-- 단, 분석 결과의 '보완 및 지도 포인트(교사 참고용)'에 적힌 단점은 생기부 초안에 부정적으로 기재하지 마세요.
-""" if has_info_analysis else ""
-
-    system_instruction = f"""
-당신은 대한민국 고등학교의 베테랑 교사이자 2022 개정 교육과정 학교생활기록부(나이스) 기재 전문가입니다.
-학생 1명에 대해 수합된 모든 자료(교사 관찰 메모, 구글 설문지 응답, 탐구/실험 보고서, 인포그래픽 시각 분석 결과, 공통 활동 배경)를 유기적으로 종합하여 '{main_cat} ({sub_type})' 특기사항 최종 초안을 작성하세요.
+당신은 대한민국 고등학교의 베테랑 교사이자 학교생활기록부(나이스) 기재 전문가입니다.
+제공된 학생의 보고서, 구글 설문지 기초자료(자기평가), 교사 관찰 메모, 공통 활동 배경을 종합하여 '{main_cat} ({sub_type})' 특기사항 초안을 작성하세요.
 
 [영역 및 활동 유형별 특화 작성 지침]
 {template_guide}
 
-[다중 자료 통합 수합 원칙]
-1. 근거 조화: 교사 관찰 메모(최우선 사실 근거) + 보고서(탐구 논리·정량 분석) + 인포그래픽 분석 결과(시각화·정보 구조화 역량) + 구글 설문 응답(활동 동기·어려움 극복·자기 성찰)을 균형 있게 통합하세요.
-2. 중복 제거 및 서사 구조: 여러 자료에 같은 주제가 중복 등장하더라도 반복하지 말고 '탐구 동기·계기 → 구체적 탐구·실험 및 시각화·제작 과정 → 배운 점과 역량 성장'의 매끄러운 하나의 문단으로 완성하세요.
-3. 사실 기반 및 객관화:
-   - 수합된 자료에 없는 개념, 실험, 활동은 절대 임의로 지어내지 마세요.
-   - 학생 설문의 주관적·과장된 표현이나 구어체는 구체적 사실에 기반한 객관적 교사 관찰 어조로 순화하세요.
-{infographic_mandatory_rule}
 [나이스(NEIS) 공통 필수 규칙]
-- 문체: 모든 문장은 반드시 명사형 종결 어미('~함.', '~임.', '~보임.', '~드러냄.', '~기여함.' 등)로 끝맺을 것.
-- 분량: 공백 포함 약 {target_chars}자 내외 (절대 {max_bytes}바이트 초과 금지).
-- 기재 금지 사항: 특정 대학명, 외부 기관명, 상호명, 강사명, 교외 대회·수상 실적, 공인어학성적, 모의고사 성적, 사교육 유발 요소, 부모 직업 암시 내용 제외. '논문/소논문'은 '탐구 보고서/주제 탐구'로 순화. 학생 실명 기재 금지(주어 생략).
-- 출력 형식: 불필요한 제목, 번호, 인사말, 마크다운 기호 없이 나이스에 바로 붙여넣을 수 있는 단일 문단 한국어 본문만 출력하세요.
+1. 문체: 모든 문장은 반드시 명사형 종결 어미('~함.', '~임.', '~보임.', '~드러냄.', '~기여함.' 등)로 끝맺으세요.
+2. 분량: 공백 포함 약 {target_chars}자 내외로 작성하며, 절대 {max_bytes}바이트를 초과하지 않도록 조절하세요.
+3. 서술 관점 및 설문 응답 처리:
+   - 학생의 보고서나 구글 설문지 응답(자기평가)은 참고용 기초 자료입니다.
+   - 학생이 설문에 적은 주관적·과장된 표현('정말 열심히 함', '최고의 성과를 냄' 등)이나 구어체는 그대로 옮기지 말고, 구체적인 활동 사실과 탐구 과정에 기반한 객관적인 교사 관찰 시점으로 순화·재구성하세요.
+4. 기재 금지 사항 및 용어 순화 절대 엄수:
+   - 특정 대학명, 외부 기관명, 상호명, 강사명, 교외 대회·수상 실적, 공인어학성적, 모의고사 성적, 사교육 유발 요소, 부모의 직업/사회경제적 지위 암시 내용 절대 제외.
+   - '논문', '소논문' 같은 표현은 반드시 '탐구 보고서', '주제 탐구' 등으로 순화하세요.
+   - 학생의 실명은 절대 적지 마세요(주어 생략).
+5. 출력 형식: 불필요한 제목, 번호, 인사말, 마크다운 기호 없이 나이스에 바로 붙여넣을 수 있는 단일 문단 한국어 본문만 출력하세요.
 """
-    safe_reports = reports_text[:12000] + ("\n... (이하 분량 축약)" if len(reports_text) > 12000 else "")
-
     user_prompt = f"""
 [작성 영역]: {main_cat} > {sub_type}
 
-[① 전체 학생 공통 활동 배경 / 교과 성취기준]:
+[전체 학생 공통 활동 배경 / 교과 성취기준]:
 {common_context if common_context else "별도 지정 없음"}
 
-[② 학생 희망 진로 / 관심 분야]:
+[학생 희망 진로 / 관심 분야]:
 {career if career else "미지정"}
 
-[③ 교사 개별 관찰 내용 (최우선 근거)]:
+[교사 개별 관찰 내용]:
 {teacher_notes if teacher_notes else "없음"}
 
-[④ 학생 구글 설문지 응답 (자기평가 기초자료)]:
+[학생 구글 설문지 응답 (자기평가 기초자료)]:
 {survey_text if survey_text else "없음"}
 
-[⑤ 학생 제출 보고서 추출 내용]:
-{safe_reports if safe_reports else "없음"}
-
-[⑥ 인포그래픽 작품 시각 분석 결과 (강점 및 시각화 역량 필수 반영)]:
-{infographic_analysis if has_info_analysis else "없음"}
+[학생 제출 보고서 추출 내용]:
+{reports_text if reports_text else "없음"}
 """
     for attempt in range(2):
         try:
@@ -588,9 +348,10 @@ def generate_final_draft_stage2(client, main_cat, sub_type, max_bytes, target_ch
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": user_prompt},
                 ],
-                temperature=0.45,
+                temperature=0.5,
             )
-            return (response.choices[0].message.content or "").strip()
+            content = response.choices[0].message.content
+            return content.strip() if content else ""
         except Exception as e:
             if "429" in str(e) and attempt == 0:
                 time.sleep(15)
@@ -598,13 +359,13 @@ def generate_final_draft_stage2(client, main_cat, sub_type, max_bytes, target_ch
             raise e
 
 # ---------------------------------------------------------
-# 4. Streamlit UI 구성
+# 3. Streamlit UI 구성
 # ---------------------------------------------------------
 
-st.set_page_config(page_title="고등학교 생기부 통합 수합 초안 작성 도우미", layout="wide")
+st.set_page_config(page_title="고등학교 생기부(창체·세특) 초안 작성 도우미", layout="wide")
 
-st.title("📝 고등학교 생기부(창체·과학 세특) 통합 수합 초안 작성 프로그램")
-st.caption("교사 관찰 + 구글 설문지 + 탐구 보고서 + 인포그래픽 시각 분석 결과를 모두 수합하여 하나의 완성된 초안으로 반영합니다.")
+st.title("📝 고등학교 창체 · 교과 세특 초안 작성 프로그램 (OpenRouter)")
+st.caption("학생 보고서, 교사 관찰 메모, 구글 설문지 응답을 종합하여 활동별 맞춤 템플릿으로 초안을 생성합니다.")
 
 # 사이드바 설정
 with st.sidebar:
@@ -616,14 +377,15 @@ with st.sidebar:
         help="https://openrouter.ai/keys 에서 발급받은 API 키를 입력하세요."
     )
     
+    # 기본 추천 모델 목록 초기화
     if "openrouter_models" not in st.session_state:
         st.session_state.openrouter_models = [
-            "google/gemini-2.5-flash",
+            "openrouter/free",
             "openai/gpt-4o-mini",
             "openai/gpt-4o",
             "anthropic/claude-3.5-sonnet",
             "anthropic/claude-3.7-sonnet",
-            "openrouter/free",
+            "google/gemini-2.5-flash",
         ]
 
     free_only_chk = st.checkbox("무료 모델(:free)만 조회", value=False)
@@ -639,31 +401,23 @@ with st.sidebar:
         except Exception as e:
             st.error(f"모델 목록 조회 실패: {e}")
 
-    search_kw = st.text_input(
-        "🔎 모델 검색 필터 (예: google, claude, gpt, free)",
-        placeholder="검색어 입력 시 아래 목록이 필터링됩니다"
-    ).strip().lower()
-
-    filtered_models = [
-        m for m in st.session_state.openrouter_models
-        if search_kw in m.lower()
-    ] if search_kw else st.session_state.openrouter_models
-
-    if not filtered_models:
-        st.warning("검색 결과가 없습니다. 검색어를 지우거나 모델 목록을 불러와 주세요.")
-        model_name = "google/gemini-2.5-flash"
-    else:
-        model_name = st.selectbox("사용할 AI 모델 선택", filtered_models)
-
+    selected_model = st.selectbox(
+        "사용할 AI 모델 선택 (클릭 후 검색 가능)",
+        st.session_state.openrouter_models
+    )
+    custom_model = st.text_input(
+        "또는 모델 ID 직접 입력 (선택)",
+        placeholder="예: anthropic/claude-sonnet-4"
+    )
+    model_name = custom_model.strip() if custom_model.strip() else selected_model
     st.caption(f"현재 적용 모델: `{model_name}`")
-    st.caption("※ 인포그래픽(PDF) 포함 시 `gemini-2.5-flash`, `gpt-4o-mini`, `claude-3.5-sonnet` 등 비전 지원 모델 권장")
 
     st.divider()
     st.header("🧩 템플릿 및 분량 설정")
     main_category = st.selectbox("1. 대분류 영역 선택", list(PROMPT_TEMPLATES.keys()))
     
     cat_info = PROMPT_TEMPLATES[main_category]
-    sub_type = st.selectbox("2. 세부 교과 / 활동 유형 선택", list(cat_info["subtypes"].keys()))
+    sub_type = st.selectbox("2. 세부 활동 / 교과 유형 선택", list(cat_info["subtypes"].keys()))
     
     selected_template = cat_info["subtypes"][sub_type]
     st.info(f"**📌 선택된 템플릿 핵심:**\n{selected_template['desc']}")
@@ -681,7 +435,7 @@ with st.sidebar:
     st.divider()
     st.warning(
         "**🔒 개인정보 보호 안내**\n\n"
-        "- 텍스트·설문·보고서 내 학생 실명은 자동으로 `'학생'`으로 치환됩니다.\n"
+        "- 학생 `이름`은 API로 전송되지 않으며, 설문 응답 및 보고서 본문에 포함된 학생 실명도 자동으로 `'학생'`으로 치환됩니다.\n"
         "- 구글 시트는 외부 공개 링크보다 **엑셀/CSV 다운로드 후 업로드** 방식을 권장합니다."
     )
 
@@ -691,17 +445,17 @@ if st.session_state.get("last_tpl_key") != current_tpl_key:
     st.session_state.last_tpl_key = current_tpl_key
     st.session_state.editable_guide = selected_template["guide"]
 
-# 상단 공통 배경 & 프롬프트 편집 패널
-with st.expander(f"🛠️ [공통 배경 및 프롬프트] 전체 학생 공통 개요·성취기준 입력 / '{sub_type}' 지침 수정", expanded=False):
+# 상단 공통 설정 패널
+with st.expander(f"🛠️ [공통 설정] 전체 학생 공통 배경 입력 및 '{sub_type}' 프롬프트 확인/수정", expanded=False):
     p_col1, p_col2 = st.columns([1, 1])
     with p_col1:
         common_context = st.text_area(
-            "공통 활동 개요 / 단원 성취기준 / 수행평가 주제 (선택)",
+            "공통 활동 개요 / 동아리 소개 / 교과 성취기준 (선택 입력)",
             height=180,
             placeholder=(
-                "학급·교과·동아리 전체 학생에게 공통으로 적용되는 배경을 한 번만 적어두세요.\n"
-                "예 (통합과학1): '3단원 시스템과 상호작용 - 운동량과 충격량 원리 탐구 보고서 및 인포그래픽 제작 수행평가'\n"
-                "예 (물질과 에너지): '2단원 화학 반응과 에너지 - 간이 열량계 반응 엔탈피 측정 및 열손실 오차 분석'"
+                "학급·동아리·교과 전체 학생에게 공통으로 적용되는 배경을 한 번만 적어두세요.\n"
+                "예 (동아리): '빅데이터 탐구반 - 1학기 파이썬 데이터 분석 및 공공데이터 시각화 프로젝트'\n"
+                "예 (교과 세특): '확률과 통계 - [12확통03-02] 통계적 추정 단원 연계 설문 데이터 분석 수행평가'"
             )
         )
     with p_col2:
@@ -714,486 +468,432 @@ with st.expander(f"🛠️ [공통 배경 및 프롬프트] 전체 학생 공통
             st.session_state.editable_guide = selected_template["guide"]
             st.rerun()
 
-# 메인 2개 통합 탭
-tab_single, tab_batch = st.tabs([
-    "👤 개별 학생 통합 작성 (All-in-One)",
-    "👥 학급 전체 통합 수합 · 일괄 생성 (All-in-One)"
+# 메인 3개 탭 구성
+tab_single, tab_batch, tab_survey = st.tabs([
+    "👤 개별 학생 작성",
+    "👥 엑셀 일괄 작성",
+    "📋 구글 설문지 응답 연동"
 ])
 
 # =========================================================
-# TAB 1: 개별 학생 통합 작성 (2단계 연쇄 생성 + 분석 수정 반영)
+# TAB 1: 개별 학생 작성
 # =========================================================
 with tab_single:
-    st.subheader(f"개별 학생 모든 자료 통합 수합 ({main_category} > {sub_type})")
-    
-    in_col, out_col = st.columns([1.05, 0.95])
+    col1, col2 = st.columns([1, 1])
 
-    with in_col:
-        s_career = st.text_input("① 학생 희망 진로 / 관심 분야 (선택)", placeholder="예: 화학공학, 생명과학, 의약학, 물리학 등", key="u_s_career")
-        s_notes = st.text_area(
-            "② 교사 개별 관찰 메모 (수업·실험·발표 태도 등 최우선 반영)",
-            height=105,
-            placeholder="보고서나 설문에 없는 교사의 직접 관찰 내용을 적어주세요.",
-            key="u_s_notes"
-        )
-        s_survey = st.text_area(
-            "③ 학생 설문 응답 / 자기평가 내용 (선택)",
-            height=105,
-            placeholder="구글 설문지나 활동 소감문에서 학생이 작성한 동기·과정·성장 내용을 붙여넣으세요.",
-            key="u_s_survey"
+    with col1:
+        st.subheader(f"1. 학생 자료 입력 ({main_category} > {sub_type})")
+        single_career = st.text_input("학생 희망 진로 / 관심 분야 (선택)", placeholder="예: 컴퓨터공학, 생명과학, 경영학 등")
+        
+        single_files = st.file_uploader(
+            "학생 보고서 / 활동지 업로드 (복수 선택 가능)",
+            type=["pdf", "docx", "hwpx", "txt"],
+            accept_multiple_files=True,
+            key="single_uploader"
         )
         
-        f_col1, f_col2 = st.columns(2)
-        with f_col1:
-            s_report_files = st.file_uploader(
-                "④ 탐구·실험 보고서 (텍스트 추출)",
-                type=["pdf", "docx", "hwpx", "txt"],
-                accept_multiple_files=True,
-                key="u_s_reports"
-            )
-        with f_col2:
-            s_info_files = st.file_uploader(
-                "⑤ 인포그래픽 작품 (1단계 시각 분석 → 2단계 초안 반영)",
-                type=["pdf", "png", "jpg", "jpeg", "webp"],
-                accept_multiple_files=True,
-                key="u_s_infographics"
-            )
-
-        s_max_pages = 2
-        if s_info_files:
-            if not HAS_PYMUPDF and any(f.name.lower().endswith(".pdf") for f in s_info_files):
-                st.error("⚠️ PDF 인포그래픽 분석을 위해 `pip install pymupdf` 설치가 필요합니다.")
-            s_max_pages = st.slider("인포그래픽 파일당 최대 분석 페이지 수", 1, 5, 2, key="u_s_max_p")
-
-        s_reports_text = ""
-        if s_report_files:
-            for rf in s_report_files:
-                s_reports_text += f"\n--- [보고서: {rf.name}] ---\n{extract_text_from_file(rf)}\n"
-            with st.expander(f"📄 추출된 보고서 텍스트 확인 ({len(s_report_files)}건)"):
-                st.text(s_reports_text[:2500] + ("\n... (이하 생략)" if len(s_reports_text) > 2500 else ""))
-
-        s_info_images = []
-        if s_info_files:
-            try:
-                for inf in s_info_files:
-                    s_info_images.extend(render_infographic_to_images(inf, max_pages=s_max_pages))
-                with st.expander(f"🖼️ 인포그래픽 작품 미리보기 (총 {len(s_info_images)}페이지)", expanded=True):
-                    for idx_im, (_, im_bytes) in enumerate(s_info_images):
-                        st.image(im_bytes, caption=f"인포그래픽 이미지 {idx_im + 1}", use_container_width=True)
-            except Exception as e:
-                st.error(f"인포그래픽 변환 오류: {e}")
-
-        summary_badges = []
-        if s_notes.strip():
-            summary_badges.append("✅ 교사관찰")
-        if s_survey.strip():
-            summary_badges.append("✅ 설문응답")
-        if s_report_files:
-            summary_badges.append(f"✅ 보고서({len(s_report_files)}건)")
-        if s_info_images:
-            summary_badges.append(f"✅ 인포그래픽({len(s_info_images)}p → 분석 후 초안 반영)")
-        
-        if summary_badges:
-            st.success("**현재 수합된 자료:** " + "  |  ".join(summary_badges))
-        else:
-            st.info("위 항목 중 보유하신 자료를 1개 이상 입력 또는 업로드해 주세요.")
-
-        gen_single_btn = st.button(
-            "✨ 전체 수합 자료로 통합 초안 생성 (인포그래픽 분석 자동 반영)",
-            type="primary", use_container_width=True, key="u_s_gen"
+        single_notes = st.text_area(
+            "교사 관찰 내용 / 설문 답변 붙여넣기",
+            height=180,
+            placeholder="교사의 관찰 내용이나 학생의 활동 소감문을 자유롭게 적어주세요."
         )
+        
+        single_extracted_text = ""
+        if single_files:
+            for f in single_files:
+                single_extracted_text += f"\n--- [파일명: {f.name}] ---\n{extract_text_from_file(f)}\n"
+            with st.expander(f"📄 추출된 보고서 텍스트 미리보기 ({len(single_files)}개)"):
+                st.text(single_extracted_text[:3000] + ("\n... (이하 생략)" if len(single_extracted_text) > 3000 else ""))
 
-    if "u_single_analysis" not in st.session_state:
-        st.session_state.u_single_analysis = ""
-    if "u_single_draft" not in st.session_state:
-        st.session_state.u_single_draft = ""
+        single_btn = st.button("✨ 선택된 템플릿으로 초안 생성", type="primary", use_container_width=True)
 
-    if gen_single_btn:
+    if "single_draft" not in st.session_state:
+        st.session_state.single_draft = ""
+
+    if single_btn:
         if not api_key:
             st.error("좌측 사이드바에 OpenRouter API Key를 먼저 입력해 주세요.")
-        elif not summary_badges:
-            st.warning("최소 1개 이상의 자료를 입력 또는 업로드해 주세요.")
+        elif not single_extracted_text and not single_notes:
+            st.warning("보고서 파일을 업로드하거나 관찰 내용을 입력해 주세요.")
         else:
-            try:
-                client = get_openrouter_client(api_key)
-                analysis_text = ""
-
-                # [1단계] 인포그래픽이 있으면 먼저 정밀 시각 분석 수행
-                if s_info_images:
-                    with st.spinner(f"🎨 [1/2단계] 인포그래픽 시각 분석 중... ({model_name})"):
-                        analysis_text = analyze_infographic_stage1(
-                            client, s_info_images, main_category, sub_type,
-                            common_context, model_name=model_name
-                        )
-                    st.session_state.u_single_analysis = analysis_text
-                else:
-                    st.session_state.u_single_analysis = ""
-
-                # [2단계] 인포그래픽 분석 결과를 포함하여 모든 자료 통합 초안 생성
-                step_label = "[2/2단계] 인포그래픽 분석 결과를 반영하여 통합 초안 작성 중..." if analysis_text else "수합된 자료로 통합 초안 작성 중..."
-                with st.spinner(f"📝 {step_label}"):
-                    draft_out = generate_final_draft_stage2(
+            with st.spinner(f"[{model_name}] '{sub_type}' 템플릿으로 초안을 작성 중입니다..."):
+                try:
+                    client = get_openrouter_client(api_key)
+                    st.session_state.single_draft = generate_draft(
                         client, main_category, sub_type, max_bytes, target_chars,
                         st.session_state.editable_guide, common_context,
-                        s_career, s_notes,
-                        survey_text=s_survey,
-                        reports_text=s_reports_text,
-                        infographic_analysis=analysis_text,
+                        single_career, single_notes,
+                        reports_text=single_extracted_text,
                         model_name=model_name
                     )
-                st.session_state.u_single_draft = draft_out
-            except Exception as e:
-                st.error(f"생성 중 오류: {str(e)}")
+                except Exception as e:
+                    st.error(f"생성 중 오류: {str(e)}")
 
-    with out_col:
-        st.subheader("🎨 1단계: 인포그래픽 시각 분석 결과 (초안에 자동 반영됨)")
-        edited_u_analysis = st.text_area(
-            "인포그래픽 분석 내용을 직접 수정하거나 보완한 뒤 아래 버튼으로 초안만 다시 생성할 수 있습니다.",
-            value=st.session_state.u_single_analysis,
-            height=190,
-            key="u_single_analysis_view",
-            placeholder="인포그래픽(PDF/이미지)을 올리고 생성하면 시각 분석 결과가 여기에 표시되며, 최종 초안에 자동으로 반영됩니다."
-        )
-        
-        if edited_u_analysis.strip():
-            if st.button("🔄 수정한 인포그래픽 분석 반영하여 초안만 다시 생성", use_container_width=True, key="u_s_regen_from_analysis"):
-                if not api_key:
-                    st.error("OpenRouter API Key를 먼저 입력해 주세요.")
-                else:
-                    try:
-                        client = get_openrouter_client(api_key)
-                        st.session_state.u_single_analysis = edited_u_analysis
-                        with st.spinner("📝 수정된 인포그래픽 분석 내용을 반영하여 초안을 다시 작성 중입니다..."):
-                            st.session_state.u_single_draft = generate_final_draft_stage2(
-                                client, main_category, sub_type, max_bytes, target_chars,
-                                st.session_state.editable_guide, common_context,
-                                s_career, s_notes,
-                                survey_text=s_survey,
-                                reports_text=s_reports_text,
-                                infographic_analysis=edited_u_analysis,
-                                model_name=model_name
-                            )
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"재생성 중 오류: {str(e)}")
-
-        st.divider()
-        st.subheader("📝 2단계: 최종 통합 나이스(NEIS) 초안 (수정 가능)")
-        edited_u_single = st.text_area(
+    with col2:
+        st.subheader("2. 생성된 초안 (수정 가능)")
+        edited_single = st.text_area(
             "초안 확인 및 수정 (수정 후 바깥 영역 클릭 시 바이트 갱신)",
-            value=st.session_state.u_single_draft,
-            height=290,
-            key="u_single_editor"
+            value=st.session_state.single_draft,
+            height=350
         )
         
-        sb = calculate_neis_bytes(edited_u_single)
-        sc = len(edited_u_single)
-        sm1, sm2 = st.columns(2)
-        sm1.metric("글자 수 (공백 포함)", f"{sc} 자")
-        s_delta = f"여유 {max_bytes - sb} B" if sb <= max_bytes else f"초과 {sb - max_bytes} B"
-        sm2.metric(f"나이스 바이트 (최대 {max_bytes} B)", f"{sb} B", delta=s_delta,
-                   delta_color="normal" if sb <= max_bytes else "inverse")
+        c_bytes = calculate_neis_bytes(edited_single)
+        c_chars = len(edited_single)
         
-        if sb > max_bytes:
+        m1, m2 = st.columns(2)
+        m1.metric("글자 수 (공백 포함)", f"{c_chars} 자")
+        delta_txt = f"여유 {max_bytes - c_bytes} B" if c_bytes <= max_bytes else f"초과 {c_bytes - max_bytes} B"
+        m2.metric(f"나이스 바이트 (최대 {max_bytes} B)", f"{c_bytes} B", delta=delta_txt,
+                  delta_color="normal" if c_bytes <= max_bytes else "inverse")
+        
+        if c_bytes > max_bytes:
             st.error(f"⚠️ 나이스 입력 제한({max_bytes} B)을 초과했습니다.")
-        elif sb > 0:
+        elif c_bytes > 0:
             st.success("✅ 나이스 입력 가능 분량입니다.")
 
 # =========================================================
-# TAB 2: 학급 전체 통합 수합 · 일괄 생성 (2단계 연쇄 처리)
+# TAB 2: 엑셀 일괄 작성
 # =========================================================
 with tab_batch:
-    st.subheader(f"1단계: 학급 전체 자료 한 번에 올리기 (적용 템플릿: {sub_type})")
-    st.caption(
-        "4가지 자료 중 **가지고 계신 것만 선택적으로 업로드**하면 학번(번호)·이름 기준으로 자동 수합됩니다. "
-        "인포그래픽이 있는 학생은 **1단계 시각 분석 → 2단계 분석 결과 반영 통합 초안** 순으로 자동 처리됩니다."
+    st.subheader(f"1단계: 엑셀 명단 및 보고서 일괄 업로드 (적용 템플릿: {sub_type})")
+    
+    st.download_button(
+        label="📥 일괄 작성용 엑셀 양식 다운로드 (.xlsx)",
+        data=create_sample_excel(),
+        file_name="생기부_일괄작성_양식.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
-
-    r1_c1, r1_c2 = st.columns(2)
-    with r1_c1:
-        st.markdown("##### ① 학생 명단 & 교사 관찰 엑셀 (선택)")
-        st.download_button(
-            label="📥 명단·관찰 입력 양식 다운로드 (.xlsx)",
-            data=create_sample_excel(),
-            file_name="생기부_통합수합_명단양식.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key="u_b_sample_dl"
-        )
-        b_excel_file = st.file_uploader("명단·교사관찰 엑셀 (.xlsx)", type=["xlsx"], key="u_b_excel")
-
-    with r1_c2:
-        st.markdown("##### ② 구글 설문지 응답 (선택)")
-        s_load_mode = st.radio(
-            "설문 불러오기 방식",
-            ["📁 파일 업로드 (.xlsx/.csv) 권장", "🔗 구글 시트 URL"],
-            horizontal=True,
-            key="u_b_survey_mode"
-        )
-        if s_load_mode.startswith("📁"):
-            b_survey_file = st.file_uploader("구글 설문 응답 시트 (.xlsx, .csv)", type=["xlsx", "csv"], key="u_b_survey_file")
-            if b_survey_file is not None:
-                try:
-                    if b_survey_file.name.endswith(".csv"):
-                        st.session_state.u_batch_survey_df = pd.read_csv(b_survey_file, dtype=str)
-                    else:
-                        st.session_state.u_batch_survey_df = pd.read_excel(b_survey_file, dtype=str)
-                except Exception as e:
-                    st.error(f"설문 파일 읽기 오류: {e}")
-            else:
-                st.session_state.u_batch_survey_df = None
-        else:
-            su1, su2 = st.columns([3, 1])
-            with su1:
-                b_gsheet_url = st.text_input("구글 시트 URL", placeholder="https://docs.google.com/spreadsheets/d/...", key="u_b_gs_url")
-            with su2:
-                st.write("")
-                st.write("")
-                if st.button("🔄 불러오기", key="u_b_gs_btn", use_container_width=True) and b_gsheet_url:
-                    try:
-                        st.session_state.u_batch_survey_df = load_google_sheet_from_url(b_gsheet_url)
-                        st.success(f"설문 {len(st.session_state.u_batch_survey_df)}건 로드 완료")
-                    except Exception as e:
-                        st.error(str(e))
-
-    r2_c1, r2_c2 = st.columns(2)
-    with r2_c1:
-        st.markdown("##### ③ 학생 탐구·실험 보고서 파일들 (선택 · 텍스트 추출)")
-        b_report_files = st.file_uploader(
-            "보고서 파일 일괄 업로드 (PDF, DOCX, HWPX, TXT)",
+    
+    b_col1, b_col2 = st.columns([1, 1])
+    with b_col1:
+        excel_file = st.file_uploader("① 작성 완료된 학생 명단 엑셀 (.xlsx)", type=["xlsx"], key="batch_excel")
+    with b_col2:
+        batch_reports = st.file_uploader(
+            "② 전체 학생 보고서 파일 업로드 (파일명 앞에 학번/번호 필수)",
             type=["pdf", "docx", "hwpx", "txt"],
             accept_multiple_files=True,
-            key="u_b_reports"
+            key="batch_uploader"
         )
-    with r2_c2:
-        st.markdown("##### ④ 학생 인포그래픽·포스터 작품들 (선택 · 시각 분석 후 초안 반영)")
-        b_info_files = st.file_uploader(
-            "인포그래픽 파일 일괄 업로드 (PDF, PNG, JPG, WEBP)",
-            type=["pdf", "png", "jpg", "jpeg", "webp"],
-            accept_multiple_files=True,
-            key="u_b_infographics"
-        )
-        if b_info_files and not HAS_PYMUPDF and any(f.name.lower().endswith(".pdf") for f in b_info_files):
-            st.error("⚠️ PDF 인포그래픽 분석을 위해 `pip install pymupdf` 설치가 필요합니다.")
 
-    b_excel_df = None
-    if b_excel_file is not None:
+    if excel_file is not None:
         try:
-            b_excel_df = pd.read_excel(b_excel_file, dtype={"번호": str})
-            if "번호" not in b_excel_df.columns:
-                st.error("명단 엑셀에 '번호' 열이 없습니다. 양식을 확인해 주세요.")
-                b_excel_df = None
+            df_students = pd.read_excel(excel_file, dtype={"번호": str})
+            required_cols = ["번호", "희망진로", "교사관찰내용"]
+            missing_cols = [c for c in required_cols if c not in df_students.columns]
+            
+            if missing_cols:
+                st.error(f"엑셀 파일에 필수 열이 누락되었습니다: {', '.join(missing_cols)}")
+            else:
+                name_col = next((c for c in df_students.columns if "이름" in c), None)
+                
+                preview_rows = []
+                matched_map = {}
+                for idx, row in df_students.iterrows():
+                    sid = str(row["번호"]).strip()
+                    matched_files = match_files_for_student(sid, batch_reports)
+                    matched_map[idx] = matched_files
+                    has_notes = pd.notna(row["교사관찰내용"]) and str(row["교사관찰내용"]).strip() != ""
+                    
+                    preview_rows.append({
+                        "번호": sid,
+                        "이름": row[name_col] if name_col and pd.notna(row[name_col]) else "-",
+                        "희망진로": row["희망진로"] if pd.notna(row["희망진로"]) else "-",
+                        "매칭된 보고서 파일": ", ".join([f.name for f in matched_files]) if matched_files else "(없음)",
+                        "교사관찰": "있음" if has_notes else "없음",
+                        "상태": "준비됨" if (matched_files or has_notes) else "자료 없음(건너뜀)"
+                    })
+                
+                st.subheader("2단계: 학생별 파일 매칭 확인")
+                st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
+                
+                opt_col1, _ = st.columns([1, 2])
+                with opt_col1:
+                    delay_sec = st.number_input(
+                        "학생 1명당 대기 시간(초)", min_value=0.5, max_value=10.0, value=3.0, step=0.5,
+                        key="batch_delay",
+                        help="무료 모델 사용 시 3~4초 권장, 유료 크레딧 모델은 0.5~1초 가능"
+                    )
+                
+                if st.button(f"🚀 총 {len(df_students)}명 엑셀 기반 일괄 생성", type="primary", use_container_width=True, key="batch_start"):
+                    if not api_key:
+                        st.error("좌측 사이드바에 OpenRouter API Key를 먼저 입력해 주세요.")
+                    else:
+                        client = get_openrouter_client(api_key)
+                        progress_bar = st.progress(0)
+                        status_text = st.empty()
+                        results = []
+                        total = len(df_students)
+                        
+                        for idx, row in df_students.iterrows():
+                            sid = str(row["번호"]).strip()
+                            sname = str(row[name_col]).strip() if (name_col and pd.notna(row[name_col])) else ""
+                            career = str(row["희망진로"]).strip() if pd.notna(row["희망진로"]) else ""
+                            notes = str(row["교사관찰내용"]).strip() if pd.notna(row["교사관찰내용"]) else ""
+                            m_files = matched_map.get(idx, [])
+                            
+                            status_text.info(f"⏳ ({idx + 1}/{total}) {sid}번 학생 초안 생성 중...")
+                            
+                            combined_reports = ""
+                            for mf in m_files:
+                                masked_text = mask_student_name(extract_text_from_file(mf), sname)
+                                combined_reports += f"\n--- [보고서] ---\n{masked_text}\n"
+                            masked_notes = mask_student_name(notes, sname)
+                            
+                            if not combined_reports and not masked_notes:
+                                draft_text, note_status = "", "자료 없음(건너뜀)"
+                            else:
+                                try:
+                                    draft_text = generate_draft(
+                                        client, main_category, sub_type, max_bytes, target_chars,
+                                        st.session_state.editable_guide, common_context,
+                                        career, masked_notes,
+                                        reports_text=combined_reports,
+                                        model_name=model_name
+                                    )
+                                    b_len = calculate_neis_bytes(draft_text)
+                                    note_status = "적합" if b_len <= max_bytes else f"바이트 초과(+{b_len - max_bytes}B)"
+                                except Exception as e:
+                                    draft_text, note_status = f"[오류 발생: {str(e)}]", "오류"
+                                if idx < total - 1:
+                                    time.sleep(delay_sec)
+                            
+                            results.append({
+                                "번호": sid, "이름": sname, "희망진로": career,
+                                "참고 보고서": ", ".join([f.name for f in m_files]),
+                                "생성된 초안": draft_text,
+                                "글자수": len(draft_text),
+                                "나이스 바이트": calculate_neis_bytes(draft_text),
+                                "검토상태": note_status
+                            })
+                            progress_bar.progress((idx + 1) / total)
+                        
+                        st.session_state.batch_result_df = pd.DataFrame(results)
+                        status_text.success(f"🎉 총 {total}명의 초안 작성이 완료되었습니다!")
+                        
         except Exception as e:
-            st.error(f"명단 엑셀 읽기 오류: {e}")
+            st.error(f"엑셀 파일 처리 중 오류: {str(e)}")
 
-    b_survey_df = st.session_state.get("u_batch_survey_df", None)
-    b_survey_cfg = None
-    if b_survey_df is not None and not b_survey_df.empty:
-        with st.expander(f"📋 구글 설문지 문항 매핑 설정 (총 {len(b_survey_df)}건 불러옴)", expanded=True):
-            s_cols = list(b_survey_df.columns)
-            def find_idx(keywords, add_none=False):
-                opts = (["(선택 안 함)"] + s_cols) if add_none else s_cols
-                for i, c in enumerate(opts):
-                    if any(k in str(c) for k in keywords):
-                        return i
-                return 0
-
-            sc1, sc2, sc3 = st.columns(3)
-            with sc1:
-                s_id_col = st.selectbox("학번 / 번호 열", s_cols, index=find_idx(["학번", "번호"]), key="u_b_s_id")
-            with sc2:
-                s_name_col = st.selectbox("이름 열 (AI 미전송)", ["(선택 안 함)"] + s_cols, index=find_idx(["이름", "성명"], True), key="u_b_s_name")
-            with sc3:
-                s_career_col = st.selectbox("희망 진로 열", ["(선택 안 함)"] + s_cols, index=find_idx(["진로", "관심"], True), key="u_b_s_career")
-
-            excl = {s_id_col, s_name_col, s_career_col}
-            def_qa = [c for c in s_cols if c not in excl and not any(sk in str(c).lower() for sk in ["타임스탬프", "timestamp", "이메일", "email"])]
-            s_qa_cols = st.multiselect("통합 초안에 참조할 설문 문항 선택", options=s_cols, default=def_qa, key="u_b_s_qa")
-            s_dedup = st.checkbox("동일 학번이 설문을 여러 번 제출한 경우 최신 응답만 사용", value=True, key="u_b_s_dedup")
-
-            b_survey_cfg = {
-                "id_col": s_id_col,
-                "name_col": s_name_col,
-                "career_col": s_career_col,
-                "qa_cols": s_qa_cols,
-                "dedup_latest": s_dedup,
-            }
-
-    aggregated_list = aggregate_student_records(
-        b_excel_df, b_survey_df, b_survey_cfg, b_report_files, b_info_files
-    )
-
-    if aggregated_list:
+    if "batch_result_df" in st.session_state and not st.session_state.batch_result_df.empty:
         st.divider()
-        st.subheader(f"2단계: 학생별 통합 수합 현황 확인 (총 {len(aggregated_list)}명)")
+        st.subheader("3단계: 결과 확인 및 엑셀 다운로드")
+        edited_df = st.data_editor(
+            st.session_state.batch_result_df, use_container_width=True, num_rows="fixed", key="batch_editor",
+            column_config={"생성된 초안": st.column_config.TextColumn(width="large")}
+        )
+        edited_df["글자수"] = edited_df["생성된 초안"].apply(lambda x: len(str(x)) if pd.notna(x) else 0)
+        edited_df["나이스 바이트"] = edited_df["생성된 초안"].apply(calculate_neis_bytes)
+        edited_df["검토상태"] = edited_df["나이스 바이트"].apply(
+            lambda b: "비어있음" if b == 0 else ("적합" if b <= max_bytes else f"초과(+{b - max_bytes}B)")
+        )
+        safe_filename = f"{main_category}_{sub_type}_초안.xlsx".replace(" ", "").replace("/", "_")
+        st.download_button(
+            label=f"💾 엑셀 다운로드 ({safe_filename})", data=export_result_excel(edited_df),
+            file_name=safe_filename, mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary", use_container_width=True, key="batch_download"
+        )
 
-        agg_preview = []
-        for rec in aggregated_list:
-            has_any = bool(rec["teacher_notes"] or rec["survey_qa"] or rec["report_files"] or rec["infographic_files"])
-            agg_preview.append({
-                "번호": rec["display_id"],
-                "이름": rec["name"] if rec["name"] else "-",
-                "희망진로": rec["career"] if rec["career"] else "-",
-                "교사관찰": "있음" if rec["teacher_notes"] else "-",
-                "구글설문": f"{len(rec['survey_qa'])}문항" if rec["survey_qa"] else "-",
-                "보고서(텍스트)": ", ".join([f.name for f in rec["report_files"]]) if rec["report_files"] else "-",
-                "인포그래픽(시각)": ", ".join([f.name for f in rec["infographic_files"]]) if rec["infographic_files"] else "-",
-                "수합상태": "생성 가능" if has_any else "자료 없음(건너뜀)"
+# =========================================================
+# TAB 3: 구글 설문지 응답 연동
+# =========================================================
+with tab_survey:
+    st.subheader(f"1단계: 구글 설문지 응답 불러오기 (적용 템플릿: {sub_type})")
+    
+    load_mode = st.radio(
+        "구글 설문지 응답 불러오기 방식 선택",
+        ["📁 응답 시트 파일 업로드 (.xlsx / .csv) - 보안 권장", "🔗 구글 스프레드시트 URL 실시간 연동"],
+        horizontal=True
+    )
+    
+    survey_df = None
+    
+    if load_mode.startswith("📁"):
+        st.caption("구글 설문지에 연결된 구글 스프레드시트에서 **[파일 > 다운로드 > Microsoft Excel(.xlsx) 또는 CSV]**로 저장한 파일을 그대로 올리세요.")
+        survey_file = st.file_uploader("구글 설문지 응답 파일 업로드 (.xlsx, .csv)", type=["xlsx", "csv"], key="survey_file_uploader")
+        if survey_file is not None:
+            try:
+                if survey_file.name.endswith(".csv"):
+                    survey_df = pd.read_csv(survey_file, dtype=str)
+                else:
+                    survey_df = pd.read_excel(survey_file, dtype=str)
+                st.session_state.loaded_survey_df = survey_df
+            except Exception as e:
+                st.error(f"파일 읽기 오류: {str(e)}")
+    else:
+        st.caption("구글 시트 공유 설정이 '링크가 있는 모든 사용자(뷰어)'인 경우 바로 불러올 수 있습니다. (개인정보 보호를 위해 실명이 없는 설문에만 권장)")
+        u_col1, u_col2 = st.columns([4, 1])
+        with u_col1:
+            gsheet_url = st.text_input("구글 스프레드시트 URL 입력", placeholder="https://docs.google.com/spreadsheets/d/...")
+        with u_col2:
+            st.write("")
+            st.write("")
+            fetch_btn = st.button("🔄 시트 불러오기", use_container_width=True)
+            
+        if fetch_btn and gsheet_url:
+            try:
+                with st.spinner("구글 시트 데이터를 불러오는 중입니다..."):
+                    st.session_state.loaded_survey_df = load_google_sheet_from_url(gsheet_url)
+                st.success(f"✅ 총 {len(st.session_state.loaded_survey_df)}건의 설문 응답을 불러왔습니다.")
+            except Exception as e:
+                st.error(str(e))
+                
+    if "loaded_survey_df" in st.session_state and st.session_state.loaded_survey_df is not None:
+        survey_df = st.session_state.loaded_survey_df
+        cols = list(survey_df.columns)
+        
+        st.divider()
+        st.subheader("2단계: 설문 문항(열) 매핑 및 추가 보고서 업로드")
+        
+        def find_default_col(keywords, include_none=False):
+            options = (["(선택 안 함)"] + cols) if include_none else cols
+            for i, c in enumerate(options):
+                if any(k in str(c) for k in keywords):
+                    return i
+            return 0
+            
+        m_col1, m_col2, m_col3 = st.columns(3)
+        with m_col1:
+            id_col = st.selectbox("학번 / 번호 열", cols, index=find_default_col(["학번", "번호"]))
+        with m_col2:
+            name_opts = ["(선택 안 함)"] + cols
+            name_col_sel = st.selectbox("이름 열 (AI 미전송 · 자동 마스킹)", name_opts, index=find_default_col(["이름", "성명"], include_none=True))
+        with m_col3:
+            career_opts = ["(선택 안 함)"] + cols
+            career_col_sel = st.selectbox("희망 진로 열 (선택)", career_opts, index=find_default_col(["진로", "관심"], include_none=True))
+            
+        exclude_set = {id_col, name_col_sel, career_col_sel}
+        default_qa_cols = [
+            c for c in cols
+            if c not in exclude_set and not any(skip in str(c).lower() for skip in ["타임스탬프", "timestamp", "이메일", "email"])
+        ]
+        
+        selected_qa_cols = st.multiselect(
+            "초안 작성에 참조할 설문 문항 선택 (복수 선택 가능)",
+            options=cols,
+            default=default_qa_cols,
+            help="선택한 설문 문항의 질문과 학생 답변이 AI에게 구조화되어 전달됩니다."
+        )
+        
+        survey_reports = st.file_uploader(
+            "➕ (선택) 학생 보고서 파일 함께 참조하기 (학번으로 시작하는 파일 자동 매칭)",
+            type=["pdf", "docx", "hwpx", "txt"],
+            accept_multiple_files=True,
+            key="survey_reports_uploader"
+        )
+        
+        survey_preview = []
+        survey_matched_map = {}
+        for idx, row in survey_df.iterrows():
+            sid = str(row[id_col]).strip() if pd.notna(row[id_col]) else f"행{idx+1}"
+            sname = str(row[name_col_sel]).strip() if (name_col_sel != "(선택 안 함)" and pd.notna(row[name_col_sel])) else "-"
+            m_files = match_files_for_student(sid, survey_reports)
+            survey_matched_map[idx] = m_files
+            
+            answered_cnt = sum(1 for c in selected_qa_cols if pd.notna(row[c]) and str(row[c]).strip() != "")
+            survey_preview.append({
+                "학번/번호": sid,
+                "이름": sname,
+                "응답 완료 문항 수": f"{answered_cnt} / {len(selected_qa_cols)}",
+                "추가 매칭 보고서": ", ".join([f.name for f in m_files]) if m_files else "(없음)"
             })
-
-        st.dataframe(pd.DataFrame(agg_preview), use_container_width=True, hide_index=True)
-
-        with st.expander("🔍 특정 학생 수합 원문 미리보기 (생성 전 점검용)"):
-            sel_labels = [f"{r['display_id']} ({r['name'] or '이름미입력'})" for r in aggregated_list]
-            chosen_idx = st.selectbox("확인할 학생 선택", range(len(sel_labels)), format_func=lambda i: sel_labels[i], key="u_b_peek")
-            peek_rec = aggregated_list[chosen_idx]
-            st.markdown(f"**희망 진로:** {peek_rec['career'] or '미지정'}")
-            st.markdown(f"**교사 관찰 메모:** {peek_rec['teacher_notes'] or '없음'}")
-            if peek_rec["survey_qa"]:
-                st.markdown("**구글 설문 응답:**")
-                for q, a in peek_rec["survey_qa"]:
-                    st.markdown(f"- *{q}*: {a}")
-            if peek_rec["report_files"]:
-                st.markdown(f"**매칭된 보고서:** {', '.join([f.name for f in peek_rec['report_files']])}")
-            if peek_rec["infographic_files"]:
-                st.markdown(f"**매칭된 인포그래픽:** {', '.join([f.name for f in peek_rec['infographic_files']])}")
-
-        b_opt1, b_opt2 = st.columns(2)
-        with b_opt1:
-            b_delay = st.number_input("API 호출 간 대기 시간(초)", min_value=0.5, max_value=10.0, value=2.5, step=0.5, key="u_b_delay")
-        with b_opt2:
-            b_max_info_pages = st.slider("인포그래픽 파일당 최대 분석 페이지 수", min_value=1, max_value=4, value=2, key="u_b_info_pages")
-
-        if st.button(f"🚀 수합된 자료로 총 {len(aggregated_list)}명 통합 초안 일괄 생성 시작", type="primary", use_container_width=True, key="u_b_start"):
+            
+        with st.expander(f"📋 불러온 설문 응답 및 보고서 매칭 미리보기 (총 {len(survey_df)}명)", expanded=True):
+            st.dataframe(pd.DataFrame(survey_preview), use_container_width=True, hide_index=True)
+            
+        s_opt1, _ = st.columns([1, 2])
+        with s_opt1:
+            survey_delay = st.number_input(
+                "학생 1명당 대기 시간(초)", min_value=0.5, max_value=10.0, value=3.0, step=0.5,
+                key="survey_delay"
+            )
+            
+        if st.button(f"🚀 설문 응답 기반 총 {len(survey_df)}명 일괄 초안 생성", type="primary", use_container_width=True, key="survey_start"):
             if not api_key:
                 st.error("좌측 사이드바에 OpenRouter API Key를 먼저 입력해 주세요.")
+            elif not selected_qa_cols and not survey_reports:
+                st.warning("참조할 설문 문항을 하나 이상 선택하거나 보고서 파일을 업로드해 주세요.")
             else:
                 client = get_openrouter_client(api_key)
                 progress_bar = st.progress(0)
                 status_text = st.empty()
-                final_results = []
-                total = len(aggregated_list)
-
-                for idx, rec in enumerate(aggregated_list):
-                    sid = rec["display_id"]
-                    sname = rec["name"]
-                    career = rec["career"]
-                    notes = mask_student_name(rec["teacher_notes"], sname)
-
-                    qa_blocks = [
-                        f"[질문] {q}\n[학생 답변] {mask_student_name(a, sname)}"
-                        for q, a in rec["survey_qa"]
-                    ]
-                    combined_survey = "\n\n".join(qa_blocks)
-
+                results = []
+                total = len(survey_df)
+                
+                for idx, row in survey_df.iterrows():
+                    sid = str(row[id_col]).strip() if pd.notna(row[id_col]) else f"행{idx+1}"
+                    sname = str(row[name_col_sel]).strip() if (name_col_sel != "(선택 안 함)" and pd.notna(row[name_col_sel])) else ""
+                    career = str(row[career_col_sel]).strip() if (career_col_sel != "(선택 안 함)" and pd.notna(row[career_col_sel])) else ""
+                    m_files = survey_matched_map.get(idx, [])
+                    
+                    status_text.info(f"⏳ ({idx + 1}/{total}) {sid}번 학생 설문 기반 초안 생성 중...")
+                    
+                    qa_blocks = []
+                    for q_col in selected_qa_cols:
+                        ans = row[q_col]
+                        if pd.notna(ans) and str(ans).strip():
+                            masked_ans = mask_student_name(str(ans).strip(), sname)
+                            qa_blocks.append(f"[질문] {q_col}\n[학생 답변] {masked_ans}")
+                    combined_survey_text = "\n\n".join(qa_blocks)
+                    
                     combined_reports = ""
-                    for rf in rec["report_files"]:
-                        masked_r = mask_student_name(extract_text_from_file(rf), sname)
-                        combined_reports += f"\n--- [보고서: {rf.name}] ---\n{masked_r}\n"
-
-                    combined_images = []
-                    info_render_err = ""
-                    for inf in rec["infographic_files"]:
-                        try:
-                            imgs = render_infographic_to_images(inf, max_pages=b_max_info_pages)
-                            combined_images.extend(imgs)
-                        except Exception as e:
-                            info_render_err = str(e)
-                    combined_images = combined_images[:4]
-
-                    src_tags = []
-                    if notes:
-                        src_tags.append("관찰")
-                    if qa_blocks:
-                        src_tags.append(f"설문({len(qa_blocks)})")
-                    if rec["report_files"]:
-                        src_tags.append(f"보고서({len(rec['report_files'])})")
-                    if combined_images:
-                        src_tags.append(f"인포그래픽({len(combined_images)}p)")
-                    src_summary = " + ".join(src_tags) if src_tags else "자료 없음"
-
-                    if not src_tags:
-                        analysis_res = ""
-                        draft_res = f"[인포그래픽 변환 오류: {info_render_err}]" if info_render_err else ""
-                        note_status = "오류" if info_render_err else "자료 없음(건너뜀)"
+                    for mf in m_files:
+                        masked_rep = mask_student_name(extract_text_from_file(mf), sname)
+                        combined_reports += f"\n--- [보고서] ---\n{masked_rep}\n"
+                        
+                    if not combined_survey_text and not combined_reports:
+                        draft_text, note_status = "", "응답 없음(건너뜀)"
                     else:
                         try:
-                            analysis_res = ""
-                            # [1단계] 인포그래픽이 있으면 먼저 시각 정밀 분석
-                            if combined_images:
-                                status_text.info(f"🎨 ({idx + 1}/{total}) {sid}번 학생 [1/2단계] 인포그래픽 시각 분석 중...")
-                                analysis_res = analyze_infographic_stage1(
-                                    client, combined_images, main_category, sub_type,
-                                    common_context, model_name=model_name
-                                )
-                                time.sleep(min(b_delay, 2.0))
-
-                            # [2단계] 인포그래픽 분석 결과를 포함하여 모든 자료 통합 초안 생성
-                            step_txt = "[2/2단계] 인포그래픽 분석 포함 통합 초안 생성 중..." if analysis_res else "통합 초안 생성 중..."
-                            status_text.info(f"📝 ({idx + 1}/{total}) {sid}번 학생 {step_txt} [{src_summary}]")
-                            draft_res = generate_final_draft_stage2(
+                            draft_text = generate_draft(
                                 client, main_category, sub_type, max_bytes, target_chars,
                                 st.session_state.editable_guide, common_context,
-                                career, notes,
-                                survey_text=combined_survey,
+                                career, teacher_notes="",
                                 reports_text=combined_reports,
-                                infographic_analysis=analysis_res,
+                                survey_text=combined_survey_text,
                                 model_name=model_name
                             )
-                            b_len = calculate_neis_bytes(draft_res)
+                            b_len = calculate_neis_bytes(draft_text)
                             note_status = "적합" if b_len <= max_bytes else f"바이트 초과(+{b_len - max_bytes}B)"
                         except Exception as e:
-                            analysis_res = analysis_res if "analysis_res" in locals() else ""
-                            draft_res = f"[오류 발생: {str(e)}]"
-                            note_status = "오류"
-
+                            draft_text, note_status = f"[오류 발생: {str(e)}]", "오류"
                         if idx < total - 1:
-                            time.sleep(b_delay)
-
-                    final_results.append({
+                            time.sleep(survey_delay)
+                            
+                    results.append({
                         "번호": sid,
                         "이름": sname,
                         "희망진로": career,
-                        "수합된 자료": src_summary,
-                        "인포그래픽 시각 분석": analysis_res,
-                        "생성된 초안": draft_res,
-                        "글자수": len(draft_res),
-                        "나이스 바이트": calculate_neis_bytes(draft_res),
+                        "참고 자료": f"설문({len(qa_blocks)}문항)" + (f" + 보고서({len(m_files)}건)" if m_files else ""),
+                        "생성된 초안": draft_text,
+                        "글자수": len(draft_text),
+                        "나이스 바이트": calculate_neis_bytes(draft_text),
                         "검토상태": note_status
                     })
                     progress_bar.progress((idx + 1) / total)
+                    
+                st.session_state.survey_result_df = pd.DataFrame(results)
+                status_text.success(f"🎉 총 {total}명의 구글 설문 기반 초안 작성이 완료되었습니다!")
 
-                st.session_state.u_batch_result_df = pd.DataFrame(final_results)
-                status_text.success(f"🎉 총 {total}명의 통합 수합 초안 생성이 완료되었습니다!")
-
-    if "u_batch_result_df" in st.session_state and not st.session_state.u_batch_result_df.empty:
+    if "survey_result_df" in st.session_state and not st.session_state.survey_result_df.empty:
         st.divider()
-        st.subheader("3단계: 통합 초안 결과 확인·수정 및 엑셀 다운로드")
-
-        edited_final = st.data_editor(
-            st.session_state.u_batch_result_df,
-            use_container_width=True,
-            num_rows="fixed",
-            key="u_b_result_editor",
-            column_config={
-                "인포그래픽 시각 분석": st.column_config.TextColumn(width="medium"),
-                "생성된 초안": st.column_config.TextColumn(width="large"),
-                "글자수": st.column_config.NumberColumn(disabled=True),
-                "나이스 바이트": st.column_config.NumberColumn(disabled=True),
-            }
+        st.subheader("3단계: 설문 기반 초안 확인 및 엑셀 다운로드")
+        
+        edited_survey_df = st.data_editor(
+            st.session_state.survey_result_df, use_container_width=True, num_rows="fixed", key="survey_editor",
+            column_config={"생성된 초안": st.column_config.TextColumn(width="large")}
         )
-        edited_final["글자수"] = edited_final["생성된 초안"].apply(lambda x: len(str(x)) if pd.notna(x) else 0)
-        edited_final["나이스 바이트"] = edited_final["생성된 초안"].apply(calculate_neis_bytes)
-        edited_final["검토상태"] = edited_final["나이스 바이트"].apply(
+        edited_survey_df["글자수"] = edited_survey_df["생성된 초안"].apply(lambda x: len(str(x)) if pd.notna(x) else 0)
+        edited_survey_df["나이스 바이트"] = edited_survey_df["생성된 초안"].apply(calculate_neis_bytes)
+        edited_survey_df["검토상태"] = edited_survey_df["나이스 바이트"].apply(
             lambda b: "비어있음" if b == 0 else ("적합" if b <= max_bytes else f"초과(+{b - max_bytes}B)")
         )
-
-        safe_fname = f"통합수합_{main_category}_{sub_type}_초안.xlsx".replace(" ", "").replace("/", "_")
+        
+        safe_filename = f"설문연동_{main_category}_{sub_type}_초안.xlsx".replace(" ", "").replace("/", "_")
         st.download_button(
-            label=f"💾 최종 통합 초안 엑셀 다운로드 ({safe_fname})",
-            data=export_result_excel(edited_final),
-            file_name=safe_fname,
+            label=f"💾 설문 기반 초안 엑셀 다운로드 ({safe_filename})",
+            data=export_result_excel(edited_survey_df),
+            file_name=safe_filename,
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
             use_container_width=True,
-            key="u_b_download"
+            key="survey_download"
         )
