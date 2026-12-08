@@ -21,8 +21,29 @@ except ImportError:
     HAS_PYMUPDF = False
 
 # ---------------------------------------------------------
-# 1. 활동별 / 교과별 프롬프트 템플릿 정의 (총 14종)
+# 1. 교사 관찰 체크리스트 & 활동/교과별 프롬프트 템플릿 정의
 # ---------------------------------------------------------
+
+TEACHER_OBSERVATION_CHECKLIST = {
+    "📘 수업 참여 · 탐구 태도": [
+        "핵심 개념 이해도가 높고 수업 중 예리한 질문을 자주 함",
+        "호기심을 바탕으로 심화 자료를 자기주도적으로 추가 탐색함",
+        "수업 활동과 탐구 과제를 기한 내 성실하고 꼼꼼하게 완성함",
+        "다양한 관점에서 문제를 바라보며 비판적·창의적 사고력을 발휘함",
+    ],
+    "🔬 실험 · 데이터 · 문제 해결": [
+        "실험 설계와 변인 통제를 체계적으로 수행하고 안전 수칙을 준수함",
+        "실험 오차 원인을 과학적·논리적으로 분석하고 개선 방안을 도출함",
+        "데이터·표·그래프를 정확하게 해석하고 정량적으로 분석하는 역량이 뛰어남",
+        "예상치 못한 오류나 문제 상황에서도 끝까지 원인을 규명하는 끈기를 보임",
+    ],
+    "🗣️ 발표 · 소통 · 협업 · 시각화": [
+        "발표 시 핵심 내용을 조리 있게 전달하고 질의응답에 논리적으로 대응함",
+        "모둠 활동에서 동료의 의견을 경청하고 갈등이나 역할을 원만히 조율함",
+        "어려운 개념을 친구들에게 알기 쉽게 설명하며 협력적 학습 분위기를 조성함",
+        "도식·그래프·인포그래픽 등 시각 자료를 활용해 정보를 직관적으로 구조화함",
+    ],
+}
 
 PROMPT_TEMPLATES = {
     "교과 세특 (과학)": {
@@ -142,7 +163,7 @@ PROMPT_TEMPLATES = {
 }
 
 # ---------------------------------------------------------
-# 2. 유틸리티 · 파일 처리 · 데이터 수합 함수
+# 2. 유틸리티 · 파일 처리 · 구글 드라이브 연동 · 데이터 수합 함수
 # ---------------------------------------------------------
 
 def get_openrouter_client(api_key):
@@ -182,6 +203,67 @@ def fetch_openrouter_models(free_only=False):
         models.remove("openrouter/free")
         models.insert(0, "openrouter/free")
     return models
+
+def read_csv_safely(raw_bytes):
+    """UTF-8 / CP949(한글 엑셀 CSV) 인코딩을 자동 처리해 CSV 로드"""
+    for enc in ["utf-8-sig", "utf-8", "cp949", "euc-kr"]:
+        try:
+            return pd.read_csv(io.BytesIO(raw_bytes), dtype=str, encoding=enc)
+        except Exception:
+            continue
+    return pd.read_csv(io.BytesIO(raw_bytes), dtype=str, encoding="utf-8", errors="ignore")
+
+def load_survey_from_uploaded_file(uploaded_file):
+    """업로드된 설문 응답 파일(.xlsx / .csv)을 DataFrame으로 로드"""
+    uploaded_file.seek(0)
+    raw_bytes = uploaded_file.read()
+    if uploaded_file.name.lower().endswith(".csv"):
+        return read_csv_safely(raw_bytes)
+    return pd.read_excel(io.BytesIO(raw_bytes), dtype=str)
+
+def load_survey_from_google_url(url):
+    """
+    구글 스프레드시트 공유 URL 또는 구글 드라이브 파일(.xlsx/.csv) 공유 URL에서
+    설문 응답 데이터를 DataFrame으로 불러옵니다.
+    """
+    url = url.strip()
+    sheet_match = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", url)
+    drive_file_match = re.search(r"/file/d/([a-zA-Z0-9-_]+)", url) or re.search(r"[?&]id=([a-zA-Z0-9-_]+)", url)
+
+    if sheet_match:
+        sheet_id = sheet_match.group(1)
+        match_gid = re.search(r"gid=(\d+)", url)
+        gid_param = f"&gid={match_gid.group(1)}" if match_gid else ""
+        download_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv{gid_param}"
+    elif drive_file_match:
+        file_id = drive_file_match.group(1)
+        download_url = f"https://drive.google.com/uc?export=download&id={file_id}"
+    else:
+        raise ValueError(
+            "올바른 구글 스프레드시트 또는 구글 드라이브 공유 URL이 아닙니다.\n"
+            "(예: https://docs.google.com/spreadsheets/d/... 또는 https://drive.google.com/file/d/...)"
+        )
+
+    req = urllib.request.Request(download_url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as response:
+            raw_bytes = response.read()
+    except urllib.error.HTTPError as e:
+        raise PermissionError(f"구글 드라이브/시트 접근 실패 (HTTP {e.code}). 공유 설정을 확인하거나 파일을 내려받아 업로드해 주세요.")
+
+    # 비공개 파일(로그인 HTML 반환) 검사
+    head_preview = raw_bytes[:300].decode("utf-8", errors="ignore").lower()
+    if "<html" in head_preview or "<!doctype html" in head_preview:
+        raise PermissionError(
+            "비공개 구글 드라이브/시트 파일입니다.\n"
+            "구글 드라이브에서 공유 설정을 '링크가 있는 모든 사용자(뷰어)'로 변경하거나, "
+            "파일을 내려받아 [📁 파일 업로드] 방식을 사용해 주세요."
+        )
+
+    # 엑셀(.xlsx) ZIP 헤더(PK) 자동 판별
+    if raw_bytes[:2] == b"PK":
+        return pd.read_excel(io.BytesIO(raw_bytes), dtype=str)
+    return read_csv_safely(raw_bytes)
 
 def extract_text_from_file(uploaded_file):
     """문서 파일(PDF, DOCX, HWPX, TXT)에서 텍스트 추출"""
@@ -287,31 +369,6 @@ def extract_leading_digits(filename):
     base = filename.rsplit('.', 1)[0].strip()
     m = re.match(r"^(\d+)(?=\D|$)", base)
     return m.group(1) if m else ""
-
-def load_google_sheet_from_url(sheet_url):
-    """구글 스프레드시트 공유 링크에서 CSV로 데이터 로드"""
-    match_id = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", sheet_url)
-    if not match_id:
-        raise ValueError("올바른 구글 스프레드시트 URL이 아닙니다.")
-    
-    sheet_id = match_id.group(1)
-    match_gid = re.search(r"gid=(\d+)", sheet_url)
-    gid_param = f"&gid={match_gid.group(1)}" if match_gid else ""
-    export_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv{gid_param}"
-    
-    req = urllib.request.Request(export_url, headers={"User-Agent": "Mozilla/5.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as response:
-            raw_bytes = response.read()
-    except urllib.error.HTTPError as e:
-        raise PermissionError(f"구글 시트 접근 실패 (HTTP {e.code}). 시트를 다운로드하여 업로드해 주세요.")
-        
-    head_preview = raw_bytes[:300].decode("utf-8", errors="ignore").lower()
-    if "<html" in head_preview or "<!doctype html" in head_preview:
-        raise PermissionError(
-            "비공개 구글 시트입니다. [파일 > 다운로드 > .xlsx 또는 .csv]로 저장 후 파일 업로드 방식을 사용해 주세요."
-        )
-    return pd.read_csv(io.BytesIO(raw_bytes), dtype=str)
 
 def create_sample_excel():
     """학급 통합 수합용 기본 명단·교사관찰 엑셀 양식 생성"""
@@ -460,7 +517,6 @@ def aggregate_student_records(excel_df, survey_df, survey_cfg, report_files, inf
 
 # ---------------------------------------------------------
 # 3. 2단계 연쇄 생성 엔진
-#    [1단계] 인포그래픽 정밀 시각 분석 -> [2단계] 분석 결과 필수 반영 통합 초안 생성
 # ---------------------------------------------------------
 
 def analyze_infographic_stage1(client, images, main_cat, sub_type, common_context,
@@ -539,14 +595,14 @@ def generate_final_draft_stage2(client, main_cat, sub_type, max_bytes, target_ch
 
     system_instruction = f"""
 당신은 대한민국 고등학교의 베테랑 교사이자 2022 개정 교육과정 학교생활기록부(나이스) 기재 전문가입니다.
-학생 1명에 대해 수합된 모든 자료(교사 관찰 메모, 구글 설문지 응답, 탐구/실험 보고서, 인포그래픽 시각 분석 결과, 공통 활동 배경)를 유기적으로 종합하여 '{main_cat} ({sub_type})' 특기사항 최종 초안을 작성하세요.
+학생 1명에 대해 수합된 모든 자료(교사 관찰 체크/메모, 구글 설문지 응답, 탐구/실험 보고서, 인포그래픽 시각 분석 결과, 공통 활동 배경)를 유기적으로 종합하여 '{main_cat} ({sub_type})' 특기사항 최종 초안을 작성하세요.
 
 [영역 및 활동 유형별 특화 작성 지침]
 {template_guide}
 
 [다중 자료 통합 수합 원칙]
-1. 근거 조화: 교사 관찰 메모(최우선 사실 근거) + 보고서(탐구 논리·정량 분석) + 인포그래픽 분석 결과(시각화·정보 구조화 역량) + 구글 설문 응답(활동 동기·어려움 극복·자기 성찰)을 균형 있게 통합하세요.
-2. 중복 제거 및 서사 구조: 여러 자료에 같은 주제가 중복 등장하더라도 반복하지 말고 '탐구 동기·계기 → 구체적 탐구·실험 및 시각화·제작 과정 → 배운 점과 역량 성장'의 매끄러운 하나의 문단으로 완성하세요.
+1. 근거 조화: 교사 관찰 체크 항목(최우선 사실 근거) + 보고서(탐구 논리·정량 분석) + 인포그래픽 분석 결과(시각화·정보 구조화 역량) + 구글 설문 응답(활동 동기·어려움 극복·자기 성찰)을 균형 있게 통합하세요.
+2. 중복 제거 및 서사 구조: 교사 관찰 체크 항목들을 단순 나열하지 말고, 보고서·설문·인포그래픽의 구체적 사례와 결합하여 '탐구 동기·계기 → 구체적 탐구·실험 및 시각화·제작 과정 → 배운 점과 역량 성장'의 매끄러운 하나의 문단으로 완성하세요.
 3. 사실 기반 및 객관화:
    - 수합된 자료에 없는 개념, 실험, 활동은 절대 임의로 지어내지 마세요.
    - 학생 설문의 주관적·과장된 표현이나 구어체는 구체적 사실에 기반한 객관적 교사 관찰 어조로 순화하세요.
@@ -568,7 +624,7 @@ def generate_final_draft_stage2(client, main_cat, sub_type, max_bytes, target_ch
 [② 학생 희망 진로 / 관심 분야]:
 {career if career else "미지정"}
 
-[③ 교사 개별 관찰 내용 (최우선 근거)]:
+[③ 교사 관찰 체크 항목 및 메모 (최우선 근거)]:
 {teacher_notes if teacher_notes else "없음"}
 
 [④ 학생 구글 설문지 응답 (자기평가 기초자료)]:
@@ -607,7 +663,7 @@ def generate_final_draft_stage2(client, main_cat, sub_type, max_bytes, target_ch
 st.set_page_config(page_title="고등학교 생기부 통합 수합 초안 작성 도우미", layout="wide")
 
 st.title("📝 고등학교 생기부(창체·과학 세특) 통합 수합 초안 작성 프로그램")
-st.caption("교사 관찰 + 구글 설문지 + 탐구 보고서 + 인포그래픽 시각 분석 결과를 모두 수합하여 하나의 완성된 초안으로 반영합니다.")
+st.caption("교사 관찰 체크 + 구글 설문(파일/드라이브 연동) + 탐구 보고서 + 인포그래픽 시각 분석 결과를 통합하여 초안을 생성합니다.")
 
 # 사이드바 설정
 with st.sidebar:
@@ -684,11 +740,11 @@ with st.sidebar:
     st.divider()
     st.warning(
         "**🔒 개인정보 보호 안내**\n\n"
-        "- 텍스트·설문·보고서 내 학생 실명은 자동으로 `'학생'`으로 치환됩니다.\n"
-        "- 구글 시트는 외부 공개 링크보다 **엑셀/CSV 다운로드 후 업로드** 방식을 권장합니다."
+        "- 설문·보고서 내 학생 실명은 자동으로 `'학생'`으로 치환됩니다.\n"
+        "- 구글 드라이브/시트는 비공개 상태 유지가 필요할 경우 **파일 다운로드 후 업로드** 방식을 권장합니다."
     )
 
-# 템플릿 변경 동기화 및 콜백 함수
+# 템플릿 변경 동기화 및 콜백
 current_tpl_key = f"{main_category}::{sub_type}"
 if st.session_state.get("last_tpl_key") != current_tpl_key:
     st.session_state.last_tpl_key = current_tpl_key
@@ -696,6 +752,11 @@ if st.session_state.get("last_tpl_key") != current_tpl_key:
 
 def reset_template_guide(default_guide):
     st.session_state["editable_guide"] = default_guide
+
+def reset_single_checklist(total_cb_count):
+    for i in range(total_cb_count):
+        st.session_state[f"s_obs_cb_{i}"] = False
+    st.session_state["u_s_extra_note"] = ""
 
 # 상단 공통 배경 & 프롬프트 편집 패널
 with st.expander(f"🛠️ [공통 배경 및 프롬프트] 전체 학생 공통 개요·성취기준 입력 / '{sub_type}' 지침 수정", expanded=False):
@@ -730,31 +791,200 @@ tab_single, tab_batch = st.tabs([
 ])
 
 # =========================================================
-# TAB 1: 개별 학생 통합 작성 (2단계 연쇄 생성 + 즉시 화면 반영)
+# TAB 1: 개별 학생 통합 작성
+#   - 교사 관찰: 체크리스트 형태 (+ 선택 1줄 추가 메모)
+#   - 학생 설문: 구글 설문 파일 업로드 / 구글 드라이브 URL 연동 / 직접 입력
+#   - 보고서 + 인포그래픽(1단계 시각 분석 -> 2단계 통합 초안 반영)
 # =========================================================
 with tab_single:
     st.session_state.setdefault("u_single_analysis", "")
     st.session_state.setdefault("u_single_draft", "")
+    st.session_state.setdefault("u_single_survey_df", None)
 
     st.subheader(f"개별 학생 모든 자료 통합 수합 ({main_category} > {sub_type})")
     
-    in_col, out_col = st.columns([1.05, 0.95])
+    in_col, out_col = st.columns([1.08, 0.92])
 
     with in_col:
-        s_career = st.text_input("① 학생 희망 진로 / 관심 분야 (선택)", placeholder="예: 화학공학, 생명과학, 의약학, 물리학 등", key="u_s_career")
-        s_notes = st.text_area(
-            "② 교사 개별 관찰 메모 (수업·실험·발표 태도 등 최우선 반영)",
-            height=105,
-            placeholder="보고서나 설문에 없는 교사의 직접 관찰 내용을 적어주세요.",
-            key="u_s_notes"
+        # -------------------------------------------------
+        # ① 학생 설문 응답 연동 (구글 설문 파일 / 구글 드라이브 / 직접 입력)
+        #    (학생 선택 시 희망진로·이름 마스킹까지 자동 연동되도록 상단 배치)
+        # -------------------------------------------------
+        st.markdown("##### ① 학생 설문 응답 연동 (구글 설문 파일 / 구글 드라이브)")
+        s_survey_mode = st.radio(
+            "설문 연동 방식",
+            ["📁 설문 파일 업로드 (.xlsx/.csv)", "🔗 구글 드라이브 / 시트 URL 연동", "✍️ 직접 입력"],
+            horizontal=True,
+            key="u_s_survey_mode"
         )
-        s_survey = st.text_area(
-            "③ 학생 설문 응답 / 자기평가 내용 (선택)",
-            height=105,
-            placeholder="구글 설문지나 활동 소감문에서 학생이 작성한 동기·과정·성장 내용을 붙여넣으세요.",
-            key="u_s_survey"
+
+        s_survey = ""
+        selected_student_name = ""
+        detected_survey_career = ""
+        survey_qa_count = 0
+
+        if s_survey_mode.startswith("📁"):
+            s_survey_file = st.file_uploader(
+                "구글 설문지 응답 시트 업로드 (.xlsx, .csv)",
+                type=["xlsx", "csv"],
+                key="u_s_survey_file",
+                help="한 번 올려두면 아래 학생 드롭다운에서 학번만 바꿔가며 연속 작성할 수 있습니다."
+            )
+            if s_survey_file is not None:
+                try:
+                    st.session_state["u_single_survey_df"] = load_survey_from_uploaded_file(s_survey_file)
+                except Exception as e:
+                    st.error(f"설문 파일 읽기 오류: {e}")
+
+        elif s_survey_mode.startswith("🔗"):
+            g_col1, g_col2 = st.columns([3.3, 1])
+            with g_col1:
+                s_drive_url = st.text_input(
+                    "구글 스프레드시트 또는 구글 드라이브 파일 공유 URL",
+                    placeholder="https://docs.google.com/spreadsheets/d/... 또는 https://drive.google.com/file/d/...",
+                    key="u_s_drive_url"
+                )
+            with g_col2:
+                st.write("")
+                st.write("")
+                if st.button("🔄 연동하기", key="u_s_drive_btn", use_container_width=True):
+                    if not s_drive_url.strip():
+                        st.warning("URL을 입력해 주세요.")
+                    else:
+                        try:
+                            with st.spinner("구글 드라이브/시트에서 설문 응답을 불러오는 중..."):
+                                st.session_state["u_single_survey_df"] = load_survey_from_google_url(s_drive_url)
+                            st.success(f"✅ 설문 응답 {len(st.session_state['u_single_survey_df'])}건을 연동했습니다.")
+                        except Exception as e:
+                            st.error(str(e))
+        else:
+            s_survey = st.text_area(
+                "학생 설문 응답 / 자기평가 직접 붙여넣기",
+                height=100,
+                placeholder="학생이 작성한 활동 동기, 탐구 과정, 성장 내용을 붙여넣으세요.",
+                key="u_s_survey_manual"
+            )
+
+        # 파일 또는 구글 드라이브에서 설문이 로드된 경우 학생 선택 UI 표시
+        if not s_survey_mode.startswith("✍️") and st.session_state["u_single_survey_df"] is not None:
+            sdf = st.session_state["u_single_survey_df"]
+            if not sdf.empty:
+                scols = list(sdf.columns)
+                def _find_col(keywords, add_none=False):
+                    opts = (["(선택 안 함)"] + scols) if add_none else scols
+                    for idx_c, cname in enumerate(opts):
+                        if any(k in str(cname) for k in keywords):
+                            return idx_c
+                    return 0
+
+                with st.expander(f"⚙️ 설문 열 매핑 설정 (총 {len(sdf)}명 연동됨 · 자동 인식)", expanded=False):
+                    mc1, mc2, mc3 = st.columns(3)
+                    with mc1:
+                        s_id_c = st.selectbox("학번/번호 열", scols, index=_find_col(["학번", "번호"]), key="u_s_map_id")
+                    with mc2:
+                        s_name_c = st.selectbox("이름 열(마스킹용)", ["(선택 안 함)"] + scols, index=_find_col(["이름", "성명"], True), key="u_s_map_name")
+                    with mc3:
+                        s_career_c = st.selectbox("희망 진로 열", ["(선택 안 함)"] + scols, index=_find_col(["진로", "관심"], True), key="u_s_map_career")
+
+                    excl_c = {s_id_c, s_name_c, s_career_c}
+                    default_qa = [
+                        c for c in scols
+                        if c not in excl_c and not any(sk in str(c).lower() for sk in ["타임스탬프", "timestamp", "이메일", "email"])
+                    ]
+                    s_qa_c = st.multiselect("참조할 설문 문항", scols, default=default_qa, key="u_s_map_qa")
+
+                # 학생 선택 드롭다운 생성
+                student_options = ["(설문 학생 선택 안 함)"]
+                for r_idx, r_row in sdf.iterrows():
+                    r_id = str(r_row[s_id_c]).strip() if pd.notna(r_row[s_id_c]) else f"행{r_idx+1}"
+                    if r_id.endswith(".0"):
+                        r_id = r_id[:-2]
+                    r_name = str(r_row[s_name_c]).strip() if (s_name_c != "(선택 안 함)" and pd.notna(r_row[s_name_c])) else ""
+                    label = f"{r_id} - {r_name}" if r_name else r_id
+                    student_options.append(f"[{r_idx + 1}] {label}")
+
+                chosen_student_idx = st.selectbox(
+                    "👤 설문 응답을 불러올 학생 선택",
+                    range(len(student_options)),
+                    format_func=lambda i: student_options[i],
+                    key="u_s_pick_student"
+                )
+
+                if chosen_student_idx > 0:
+                    target_row = sdf.iloc[chosen_student_idx - 1]
+                    if s_name_c != "(선택 안 함)" and pd.notna(target_row[s_name_c]):
+                        selected_student_name = str(target_row[s_name_c]).strip()
+                    if s_career_c != "(선택 안 함)" and pd.notna(target_row[s_career_c]):
+                        detected_survey_career = str(target_row[s_career_c]).strip()
+
+                    qa_lines = []
+                    for qc in s_qa_c:
+                        val = target_row[qc]
+                        if pd.notna(val) and str(val).strip():
+                            masked_val = mask_student_name(str(val).strip(), selected_student_name)
+                            qa_lines.append(f"[질문] {qc}\n[학생 답변] {masked_val}")
+                    s_survey = "\n\n".join(qa_lines)
+                    survey_qa_count = len(qa_lines)
+
+                    with st.expander(f"📋 선택한 학생의 설문 응답 미리보기 ({survey_qa_count}문항 · 실명 자동 마스킹)", expanded=False):
+                        if s_survey:
+                            st.text(s_survey)
+                        else:
+                            st.caption("선택된 문항에 응답 내용이 없습니다.")
+
+        # -------------------------------------------------
+        # ② 희망 진로 (설문 자동 감지 지원)
+        # -------------------------------------------------
+        career_placeholder = (
+            f"비워두면 설문 응답('{detected_survey_career}')이 자동 적용됩니다"
+            if detected_survey_career else "예: 화학공학, 생명과학, 의약학, 물리학 등"
         )
-        
+        s_career_input = st.text_input("② 학생 희망 진로 / 관심 분야 (선택)", placeholder=career_placeholder, key="u_s_career")
+        s_career = s_career_input.strip() if s_career_input.strip() else detected_survey_career
+        if not s_career_input.strip() and detected_survey_career:
+            st.caption(f"↳ 설문에서 자동 연동된 희망 진로: **{detected_survey_career}**")
+
+        # -------------------------------------------------
+        # ③ 교사 관찰 체크리스트 (체크 방식 + 선택 1줄 메모)
+        # -------------------------------------------------
+        total_obs_items = sum(len(v) for v in TEACHER_OBSERVATION_CHECKLIST.values())
+        with st.expander("③ 교사 관찰 체크리스트 (해당 역량 클릭하여 체크)", expanded=True):
+            cb_idx = 0
+            checked_observations = []
+            for cat_title, items in TEACHER_OBSERVATION_CHECKLIST.items():
+                st.markdown(f"**{cat_title}**")
+                for item_text in items:
+                    cb_key = f"s_obs_cb_{cb_idx}"
+                    if st.checkbox(item_text, key=cb_key):
+                        checked_observations.append(item_text)
+                    cb_idx += 1
+
+            extra_c1, extra_c2 = st.columns([3.2, 1])
+            with extra_c1:
+                s_extra_note = st.text_input(
+                    "➕ 추가 특이사항 (선택 · 1줄 메모)",
+                    placeholder="체크 항목 외에 꼭 넣고 싶은 구체적 사례가 있을 때만 입력",
+                    key="u_s_extra_note"
+                )
+            with extra_c2:
+                st.write("")
+                st.write("")
+                st.button(
+                    "🔄 체크 초기화",
+                    on_click=reset_single_checklist,
+                    args=(total_obs_items,),
+                    use_container_width=True
+                )
+
+        # 체크된 관찰 항목과 추가 메모 결합
+        obs_lines = [f"- {item}" for item in checked_observations]
+        if s_extra_note.strip():
+            obs_lines.append(f"- (교사 추가 관찰) {mask_student_name(s_extra_note.strip(), selected_student_name)}")
+        s_notes = "\n".join(obs_lines)
+
+        # -------------------------------------------------
+        # ④ 보고서 파일 & ⑤ 인포그래픽 작품 파일
+        # -------------------------------------------------
         f_col1, f_col2 = st.columns(2)
         with f_col1:
             s_report_files = st.file_uploader(
@@ -780,7 +1010,8 @@ with tab_single:
         s_reports_text = ""
         if s_report_files:
             for rf in s_report_files:
-                s_reports_text += f"\n--- [보고서: {rf.name}] ---\n{extract_text_from_file(rf)}\n"
+                raw_rep = extract_text_from_file(rf)
+                s_reports_text += f"\n--- [보고서: {rf.name}] ---\n{mask_student_name(raw_rep, selected_student_name)}\n"
             with st.expander(f"📄 추출된 보고서 텍스트 확인 ({len(s_report_files)}건)"):
                 st.text(s_reports_text[:2500] + ("\n... (이하 생략)" if len(s_reports_text) > 2500 else ""))
 
@@ -795,39 +1026,41 @@ with tab_single:
             except Exception as e:
                 st.error(f"인포그래픽 변환 오류: {e}")
 
+        # 현재 수합 현황 요약 배지
         summary_badges = []
-        if s_notes.strip():
-            summary_badges.append("✅ 교사관찰")
+        if checked_observations or s_extra_note.strip():
+            obs_cnt_txt = f"{len(checked_observations)}개 체크" + ("+메모" if s_extra_note.strip() else "")
+            summary_badges.append(f"✅ 교사관찰({obs_cnt_txt})")
         if s_survey.strip():
-            summary_badges.append("✅ 설문응답")
+            sv_txt = f"{survey_qa_count}문항" if survey_qa_count > 0 else "직접입력"
+            summary_badges.append(f"✅ 설문({sv_txt})")
         if s_report_files:
             summary_badges.append(f"✅ 보고서({len(s_report_files)}건)")
         if s_info_images:
-            summary_badges.append(f"✅ 인포그래픽({len(s_info_images)}p → 분석 후 초안 반영)")
+            summary_badges.append(f"✅ 인포그래픽({len(s_info_images)}p)")
         
         if summary_badges:
             st.success("**현재 수합된 자료:** " + "  |  ".join(summary_badges))
         else:
-            st.info("위 항목 중 보유하신 자료를 1개 이상 입력 또는 업로드해 주세요.")
+            st.info("위 항목 중 보유하신 자료를 1개 이상 체크·선택 또는 업로드해 주세요.")
 
         gen_single_btn = st.button(
             "✨ 전체 수합 자료로 통합 초안 생성 (인포그래픽 분석 자동 반영)",
             type="primary", use_container_width=True, key="u_s_gen"
         )
 
-        # 생성 실행 (우측 out_col의 위젯들이 렌더링되기 전에 session_state를 직접 갱신하므로 즉시 반영됨)
+        # 생성 실행 (우측 out_col 위젯 생성 전에 session_state 갱신)
         if gen_single_btn:
             if not api_key:
                 st.error("좌측 사이드바에 OpenRouter API Key를 먼저 입력해 주세요.")
             elif not summary_badges:
-                st.warning("최소 1개 이상의 자료를 입력 또는 업로드해 주세요.")
+                st.warning("최소 1개 이상의 자료를 선택·체크 또는 업로드해 주세요.")
             else:
                 progress_notice = st.empty()
                 try:
                     client = get_openrouter_client(api_key)
                     analysis_text = ""
 
-                    # [1단계] 인포그래픽이 있으면 먼저 시각 분석 실행
                     if s_info_images:
                         progress_notice.info(f"🎨 [1/2단계] 인포그래픽({len(s_info_images)}p) 시각 분석 중... ({model_name})")
                         analysis_text = analyze_infographic_stage1(
@@ -840,7 +1073,6 @@ with tab_single:
                         st.session_state["u_single_analysis"] = ""
                         progress_notice.info(f"📝 수합된 자료로 통합 초안 생성 중... ({model_name})")
 
-                    # [2단계] 인포그래픽 분석 결과를 포함해 최종 초안 생성
                     draft_out = generate_final_draft_stage2(
                         client, main_category, sub_type, max_bytes, target_chars,
                         st.session_state.editable_guide, common_context,
@@ -858,7 +1090,6 @@ with tab_single:
 
     with out_col:
         st.subheader("🎨 1단계: 인포그래픽 시각 분석 결과 (초안에 자동 반영됨)")
-        # key="u_single_analysis" 직접 바인딩 (value= 제거 -> 상태 변경 시 즉시 화면에 표시)
         edited_u_analysis = st.text_area(
             "인포그래픽 분석 내용을 직접 수정하거나 보완한 뒤 아래 버튼으로 초안만 다시 생성할 수 있습니다.",
             height=210,
@@ -874,7 +1105,6 @@ with tab_single:
                     try:
                         client = get_openrouter_client(api_key)
                         with st.spinner("📝 수정된 인포그래픽 분석 내용을 반영하여 초안을 다시 작성 중입니다..."):
-                            # u_single_draft 위젯이 아래에서 생성되기 전에 갱신하므로 즉시 반영됨
                             st.session_state["u_single_draft"] = generate_final_draft_stage2(
                                 client, main_category, sub_type, max_bytes, target_chars,
                                 st.session_state.editable_guide, common_context,
@@ -890,10 +1120,9 @@ with tab_single:
 
         st.divider()
         st.subheader("📝 2단계: 최종 통합 나이스(NEIS) 초안 (수정 가능)")
-        # key="u_single_draft" 직접 바인딩 (value= 제거 -> 상태 변경 시 즉시 화면에 표시)
         edited_u_single = st.text_area(
             "초안 확인 및 수정 (수정 후 바깥 영역 클릭 시 바이트 갱신)",
-            height=290,
+            height=300,
             key="u_single_draft"
         )
         
@@ -936,7 +1165,7 @@ with tab_batch:
         st.markdown("##### ② 구글 설문지 응답 (선택)")
         s_load_mode = st.radio(
             "설문 불러오기 방식",
-            ["📁 파일 업로드 (.xlsx/.csv) 권장", "🔗 구글 시트 URL"],
+            ["📁 파일 업로드 (.xlsx/.csv) 권장", "🔗 구글 드라이브 / 시트 URL"],
             horizontal=True,
             key="u_b_survey_mode"
         )
@@ -944,10 +1173,7 @@ with tab_batch:
             b_survey_file = st.file_uploader("구글 설문 응답 시트 (.xlsx, .csv)", type=["xlsx", "csv"], key="u_b_survey_file")
             if b_survey_file is not None:
                 try:
-                    if b_survey_file.name.endswith(".csv"):
-                        st.session_state.u_batch_survey_df = pd.read_csv(b_survey_file, dtype=str)
-                    else:
-                        st.session_state.u_batch_survey_df = pd.read_excel(b_survey_file, dtype=str)
+                    st.session_state.u_batch_survey_df = load_survey_from_uploaded_file(b_survey_file)
                 except Exception as e:
                     st.error(f"설문 파일 읽기 오류: {e}")
             else:
@@ -955,13 +1181,13 @@ with tab_batch:
         else:
             su1, su2 = st.columns([3, 1])
             with su1:
-                b_gsheet_url = st.text_input("구글 시트 URL", placeholder="https://docs.google.com/spreadsheets/d/...", key="u_b_gs_url")
+                b_gsheet_url = st.text_input("구글 드라이브 / 시트 URL", placeholder="https://docs.google.com/spreadsheets/d/...", key="u_b_gs_url")
             with su2:
                 st.write("")
                 st.write("")
                 if st.button("🔄 불러오기", key="u_b_gs_btn", use_container_width=True) and b_gsheet_url:
                     try:
-                        st.session_state.u_batch_survey_df = load_google_sheet_from_url(b_gsheet_url)
+                        st.session_state.u_batch_survey_df = load_survey_from_google_url(b_gsheet_url)
                         st.success(f"설문 {len(st.session_state.u_batch_survey_df)}건 로드 완료")
                     except Exception as e:
                         st.error(str(e))
